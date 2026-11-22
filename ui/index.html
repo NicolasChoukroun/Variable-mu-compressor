@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Variable MU Compressor</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+  </head>
+  <body>
+    <!-- The instrument's own faceplate: name at the top, the two meters at the ends,
+         the controls between them, and the switches along the bottom rail. -->
+    <main class="stage">
+      <header class="plate">
+        <div class="left">
+          <span class="brand">VARIABLE <em>MU</em> COMPRESSOR</span>
+        </div>
+        <div class="right">
+          <!-- The registration mark: a legend like the others on the plate, and the
+               door to the registration box. It reads "Unregistered" until a key is
+               installed, then who the copy belongs to. -->
+          <button type="button" class="lic-chip" id="lic-chip" title="Registration">Unregistered</button>
+          <span class="kind">STEREO</span>
+          <span class="ver" id="brand-ver">v0.1.8</span>
+        </div>
+      </header>
+
+      <div class="body">
+        <div class="bay" aria-label="Left channel"></div>
+        <div class="bank" aria-label="Controls"></div>
+        <div class="bay" aria-label="Right channel"></div>
+      </div>
+
+      <footer class="rail">
+        <div class="rail-left" aria-label="Power"></div>
+        <div class="rail-mid" aria-label="Switches"></div>
+        <div class="rail-right" aria-label="Attention"></div>
+      </footer>
+    </main>
+
+    <!-- =========================================================== reminder -->
+    <!-- Above everything, and not dismissible with Esc: it is answered with one of
+         its own buttons. The host mutes the output while it is open. -->
+    <div class="modal" id="nag" role="dialog" aria-modal="true" aria-labelledby="nag-title">
+      <div class="modal-card">
+        <p class="modal-kicker">Evaluation copy</p>
+        <h2 id="nag-title">Variable MU Compressor is not registered</h2>
+        <p>This copy is fully working, and it stays that way. While this box is open the
+        sound is <b>muted</b>; close it to play on. It comes back every ten minutes until
+        the compressor is registered.</p>
+        <p>A licence is <b class="price" id="nag-price">$49</b>, once, for one person on any
+        number of computers. It covers every 0.x update.</p>
+        <div class="modal-actions">
+          <button class="modal-btn primary" id="nag-buy" type="button">Buy a licence</button>
+          <button class="modal-btn" id="nag-register" type="button">I have a key</button>
+          <button class="modal-btn" id="nag-continue" type="button">Continue evaluating</button>
+        </div>
+        <p class="modal-note">&copy; 2026 Nicolas Choukroun. Distributed by Nikkoid.</p>
+      </div>
+    </div>
+
+    <!-- ======================================================== new version -->
+    <div class="modal" id="update" role="dialog" aria-modal="true" aria-labelledby="upd-title">
+      <div class="modal-card">
+        <p class="modal-kicker">Update</p>
+        <h2 id="upd-title">Variable MU Compressor <span id="upd-new">—</span> is available</h2>
+        <p>You are playing version <b id="upd-cur">—</b>. The new version is on the download
+        page, with what changed in the changelog. Your settings, your sessions and your
+        licence carry over.</p>
+        <div class="modal-actions">
+          <button class="modal-btn primary" id="upd-download" type="button">Open the download page</button>
+          <button class="modal-btn" id="upd-later" type="button">Later</button>
+        </div>
+        <p class="modal-note">Variable MU looks for a new version once each time it starts.</p>
+      </div>
+    </div>
+
+    <!-- ====================================================== registration -->
+    <div class="modal" id="register" role="dialog" aria-modal="true" aria-labelledby="reg-title">
+      <div class="modal-card">
+        <p class="modal-kicker">Registration</p>
+        <h2 id="reg-title">Register Variable MU Compressor</h2>
+        <p class="lic-state no" id="reg-state">Unregistered</p>
+        <p class="modal-note" id="reg-note">The licence key is the one e-mailed after the purchase.
+        Name and e-mail must be typed exactly as they were given at the order.</p>
+        <div class="reg-form">
+          <label for="reg-name">Name</label>
+          <input type="text" id="reg-name" autocomplete="name" spellcheck="false" placeholder="Your name">
+          <label for="reg-email">E-mail</label>
+          <input type="email" id="reg-email" autocomplete="email" spellcheck="false" placeholder="you@example.com">
+          <label for="reg-key">Licence key</label>
+          <!-- A key is long: in a one-line field its end was never visible, which
+               looks exactly like a key that did not fit. -->
+          <textarea id="reg-key" rows="3" spellcheck="false" autocomplete="off" placeholder="VMU1-…"></textarea>
+        </div>
+        <div class="modal-actions">
+          <button class="modal-btn primary" id="reg-submit" type="button">Register</button>
+          <button class="modal-btn" id="reg-buy" type="button">Buy a licence</button>
+          <button class="modal-btn" id="reg-remove" type="button" hidden>Unregister</button>
+          <button class="modal-btn" id="reg-close" type="button">Close</button>
+        </div>
+        <p class="modal-note"><button class="modal-link" id="reg-terms" type="button">Licence terms</button>
+        &middot; <button class="modal-link" id="reg-site" type="button">variablemu.nikkoid.com</button></p>
+      </div>
+    </div>
+
+    <!-- The panel's own toast: a licence refusal, a URL the machine could not open. -->
+    <div class="toast" id="toast" role="status" hidden></div>
+
+    <div class="grip" hidden aria-hidden="true"></div>
+    <script src="/dist/panel.js"></script>
+  </body>
+</html>

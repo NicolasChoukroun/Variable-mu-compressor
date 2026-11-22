@@ -1,0 +1,92 @@
+{
+ "_comment": "Public settings of the Variable MU Compressor web site, read by build.py. Copied into dist/site-public.json for the PHP scripts (no e-mail address, no secret: those live only in claim-config.php, outside the web root).",
+ "domain": "https://variablemu.nikkoid.com",
+ "price": 49,
+ "price_label": "$49",
+ "payments": {
+  "crypto": {
+   "enabled": true
+  },
+  "card": {
+   "enabled": false,
+   "_comment": "Cards are taken through Stripe once a merchant account is live. Until then the buy page offers crypto and an e-mail for a payment link; nothing here invents a checkout that does not exist."
+  }
+ },
+ "_crypto_comment": "One entry per coin and network, the same list and the same addresses as every Nikkoid shop. 'symbol' picks the icon; 'stable' coins are priced 1:1 with USD; the others use the CoinGecko id for the live rate. The 0x address receives ETH, BNB, USDT and USDC on Ethereum and BNB Smart Chain; the T address receives TRX and USDT-TRC20.",
+ "crypto": {
+  "BTC": {
+   "symbol": "BTC",
+   "name": "Bitcoin",
+   "network": "Bitcoin",
+   "address": "bc1q7z73cr3nwexfycucf7ynl2fmjz2y8dgw8y2zhz",
+   "coingecko": "bitcoin",
+   "decimals": 6,
+   "uri": "bitcoin"
+  },
+  "ETH": {
+   "symbol": "ETH",
+   "name": "Ether",
+   "network": "Ethereum (ERC-20)",
+   "address": "0x8556326f9eE1827797Ae5bc83848A651d8A02D85",
+   "coingecko": "ethereum",
+   "decimals": 5,
+   "uri": "ethereum"
+  },
+  "BNB": {
+   "symbol": "BNB",
+   "name": "BNB",
+   "network": "BNB Smart Chain (BEP-20)",
+   "address": "0x8556326f9eE1827797Ae5bc83848A651d8A02D85",
+   "coingecko": "binancecoin",
+   "decimals": 4
+  },
+  "TRX": {
+   "symbol": "TRX",
+   "name": "TRON",
+   "network": "TRON (TRC-20)",
+   "address": "TACLZpP8bgW3z3MRJ5YtpBiRYfJEqTaix4",
+   "coingecko": "tron",
+   "decimals": 2
+  },
+  "USDT-TRC20": {
+   "symbol": "USDT",
+   "name": "Tether USD",
+   "network": "TRON (TRC-20)",
+   "address": "TACLZpP8bgW3z3MRJ5YtpBiRYfJEqTaix4",
+   "stable": true,
+   "decimals": 2
+  },
+  "USDT-ERC20": {
+   "symbol": "USDT",
+   "name": "Tether USD",
+   "network": "Ethereum (ERC-20)",
+   "address": "0x8556326f9eE1827797Ae5bc83848A651d8A02D85",
+   "stable": true,
+   "decimals": 2
+  },
+  "USDT-BEP20": {
+   "symbol": "USDT",
+   "name": "Tether USD",
+   "network": "BNB Smart Chain (BEP-20)",
+   "address": "0x8556326f9eE1827797Ae5bc83848A651d8A02D85",
+   "stable": true,
+   "decimals": 2
+  },
+  "USDC-ERC20": {
+   "symbol": "USDC",
+   "name": "USD Coin",
+   "network": "Ethereum (ERC-20)",
+   "address": "0x8556326f9eE1827797Ae5bc83848A651d8A02D85",
+   "stable": true,
+   "decimals": 2
+  },
+  "USDC-BEP20": {
+   "symbol": "USDC",
+   "name": "USD Coin",
+   "network": "BNB Smart Chain (BEP-20)",
+   "address": "0x8556326f9eE1827797Ae5bc83848A651d8A02D85",
+   "stable": true,
+   "decimals": 2
+  }
+ }
+}

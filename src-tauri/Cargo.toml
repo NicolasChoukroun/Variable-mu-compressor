@@ -1,0 +1,44 @@
+[package]
+name = "variablemu"
+version = "0.1.8"
+description = "Variable MU Compressor - stereo vari-mu, standalone"
+authors = ["Nicolas Choukroun"]
+edition = "2021"
+rust-version = "1.89"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[lib]
+name = "variablemu_lib"
+# `staticlib` and `cdylib` are what a mobile target would link; `rlib` is what the
+# desktop binary and the tests use. Keeping all three means the same crate can be
+# built for a phone later without a second manifest.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The engine, shared with the plugin. A path dependency: there is one
+# implementation of the compressor and this crate always carries it.
+variablemu-engine = { path = "../engine" }
+
+# The bridge and the parameters, shared with the plugin: the same commands, the same
+# replies, the same tests.
+#
+# **Not `variablemu-plugin`.** That crate's build script compiles an icon and a
+# VERSIONINFO into a `resource.lib` and cargo propagates a build script's link
+# instructions into every binary that links the crate. This crate's own build script
+# (tauri-build) also writes a VERSION resource, so linking the plugin as well gave the
+# exe two of them and the link died in CVTRES with CVT1100 "duplicate resource".
+# Anything the app needs from the plugin lives in `variablemu-core`, which has no build
+# script. Making the app depend on the plugin again puts that error back.
+variablemu-core = { path = "../core" }
+
+# Live audio out: WASAPI on Windows, CoreAudio on macOS, ALSA on Linux. Pinned to
+# the 0.15 series, whose callback and `Sample` API this file is written against.
+cpal = "0.15"

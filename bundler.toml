@@ -1,0 +1,7 @@
+# Metadata for `cargo nih-plug bundle`. It lives at the workspace root because the
+# bundler changes to the root before reading it; a copy inside plugin/ is never read.
+# The table name is the *package* name; `name` is what the host shows and what the
+# bundle files are called, so this is what puts "Variable MU Compressor.vst3" in Common Files.
+
+[variablemu-plugin]
+name = "Variable MU Compressor"

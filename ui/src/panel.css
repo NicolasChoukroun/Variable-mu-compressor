@@ -1,0 +1,941 @@
+/* The Variable MU Compressor faceplate.
+ *
+ * The instrument archetype: brushed aluminium chassis, two gain-reduction meters at the
+ * outer ends, a bank of controls between them, and a rail of switches along the bottom.
+ * That arrangement is what a stereo limiter-compressor of this class looks like - the
+ * Fairchild, the Gates, the Altec and the Manley all share it - and it is the arrangement
+ * a player's hands already know.
+ *
+ * **What is ours, and what is not.** The layout, the materials and the meter treatment
+ * follow the archetype. The plate carries the product's own name, the meter cartouche
+ * repeats it as an engraved maker's mark, and no other manufacturer's badge, wordmark or
+ * logo appears anywhere on it.
+ * A lookalike instrument is a legitimate thing to build; a counterfeit one is not.
+ *
+ * Four materials, and nothing else exists on this panel:
+ *   brushed aluminium  the chassis, a photograph laid over the gradient at half
+ *                      strength (see `.stage::before`)
+ *   black bakelite     the knobs, a photograph of a real one in `assets/knob.png`
+ *   aged ivory         the meter faces and the engraved legends
+ *   brass              the meter bezels and the switch lamps
+ */
+
+:root {
+  /* Brushed aluminium: a vertical grain over a cool grey, with the anodised highlight
+   * along the top edge and the shadow along the bottom. */
+  --alu-hi: #cfd2d4;
+  --alu: #b4b8bb;
+  --alu-mid: #a2a7aa;
+  --alu-lo: #8a8f93;
+
+  /* The engraved ink, cut into the plate. */
+  --ink: #171310;
+
+  /* Brass for the meter bezels. */
+  --brass-dim: #6f5a34;
+
+  /* The switch lamps. */
+  --lamp: #e8a34a;
+  --needle: #241d16;
+
+  /* The whole plate is drawn at one size and then scaled to the window, so every
+   * position on it stays put relative to every other one at any size. `--fit` is
+   * written by `fit()` in panel.ts; it is never the user's business. */
+  --fit: 1;
+
+  --panel-w: 1040px;
+  --panel-h: 620px;
+
+  /* The side bays are the meters, and the rail lines up with them. One number, three
+   * places, so the meters and the switches under them stay on the same axis. */
+  --bay-w: 232px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #16181a;
+  /* A condensed grotesque, the kind stamped on a plate. No webfont: the plug-in makes no
+   * network request, so this is a local stack chosen to land on something narrow. */
+  font-family: 'Bahnschrift', 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', 'Helvetica Neue', sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+/* The plate is centred in whatever space the host gives it, and sized to it by
+ * `fit()`. With an aspect ratio other than the plate's own, the surplus is the
+ * surround rather than a stretched panel: a compressor is not a picture to be poured
+ * into a frame. */
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* --- the chassis ------------------------------------------------------- */
+
+.stage {
+  position: relative;
+  /* **Its own stacking context**, so the material layer below can sit behind the
+   * controls. Without this a positioned ::before paints above static siblings, and
+   * the photograph would veil every legend and switch on the plate. */
+  isolation: isolate;
+  /* Its own size, always; `fit()` scales it to the window. */
+  flex: 0 0 auto;
+  width: var(--panel-w);
+  height: var(--panel-h);
+  display: flex;
+  flex-direction: column;
+  padding: 0 18px 12px;
+  background:
+    /* the anodised sheen across the top, and the shadow the folded edge casts */
+    linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0) 16%),
+    linear-gradient(180deg, var(--alu-hi) 0%, var(--alu) 26%, var(--alu-mid) 62%, var(--alu-lo) 100%);
+  border-radius: 3px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.22),
+    0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+/* How the plate meets the window. `zoom` re-lays out the type at the new size, so the
+ * engraved legends stay sharp at any factor; it is the path WebView2 and WKWebView
+ * take. A browser without it gets a transform instead, which scales finished pixels:
+ * softer at odd factors, but the same layout. `fit()` picks one and marks the body. */
+body.fit-zoom .stage {
+  zoom: var(--fit);
+}
+
+body.fit-scale .stage {
+  transform: scale(var(--fit));
+  transform-origin: center center;
+}
+
+/* The plate's material: a photograph of brushed aluminium laid over the gradient
+ * above at half strength, with the drawn grain on top of the photograph.
+ *
+ * **The 50/50 is the `opacity`.** The photograph is opaque, so at 0.5 it lets exactly
+ * half the gradient beneath it through: half photo, half plate colour, as asked. The
+ * same opacity is why the grain's alphas are what they are -- they were tuned when
+ * this element carried the grain alone, so they stay unchanged. */
+.stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  /* Above the plate's own background, below everything on it. */
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.5;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.055) 0 1px,
+      rgba(0, 0, 0, 0.035) 1px 2px,
+      rgba(255, 255, 255, 0.02) 2px 4px
+    ),
+    url(assets/aluminium.jpg);
+  background-size: 4px 100%, cover;
+  background-position: 0 0, center;
+  background-repeat: repeat, no-repeat;
+}
+
+/* The screws at the four corners, which is what a plate like this is held by. */
+.stage::after {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  pointer-events: none;
+  border-radius: 2px;
+  background:
+    radial-gradient(circle at 0 0, #2b2b2c 0 2.6px, #dfe2e4 2.6px 3.4px, #8e9295 3.4px 4.4px, transparent 4.4px),
+    radial-gradient(circle at 100% 0, #2b2b2c 0 2.6px, #dfe2e4 2.6px 3.4px, #8e9295 3.4px 4.4px, transparent 4.4px),
+    radial-gradient(circle at 0 100%, #2b2b2c 0 2.6px, #dfe2e4 2.6px 3.4px, #8e9295 3.4px 4.4px, transparent 4.4px),
+    radial-gradient(circle at 100% 100%, #2b2b2c 0 2.6px, #dfe2e4 2.6px 3.4px, #8e9295 3.4px 4.4px, transparent 4.4px);
+  background-repeat: no-repeat;
+  background-position: 0 0, 100% 0, 0 100%, 100% 100%;
+}
+
+/* --- the nameplate ----------------------------------------------------- */
+
+.plate {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 10px 4px 7px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.4);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.18);
+}
+
+.plate .brand {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.115em;
+  color: #1d1c1a;
+  /* Ink pressed into metal: a light edge below, because the plate is below the light. */
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+  white-space: nowrap;
+}
+
+.plate .brand em {
+  font-style: normal;
+  color: #53463a;
+}
+
+.plate .model {
+  font-size: 9.5px;
+  letter-spacing: 0.34em;
+  color: #5c5a56;
+  margin-left: 10px;
+}
+
+.plate .right {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding-bottom: 2px;
+}
+
+.plate .kind,
+.plate .ver {
+  font-size: 9.5px;
+  letter-spacing: 0.26em;
+  color: #57554f;
+}
+
+.plate .ver {
+  letter-spacing: 0.14em;
+  color: #6d6a63;
+}
+
+/* --- the three bays ---------------------------------------------------- */
+
+.body {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  min-height: 0;
+  padding-top: 12px;
+}
+
+.bay {
+  flex: 0 0 var(--bay-w);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+/* The control bank: two rows of three, as the reference unit arranges its knobs. */
+.bank {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  gap: 4px 8px;
+  align-items: center;
+  justify-items: center;
+  padding: 0 2px;
+}
+
+/* --- a knob ------------------------------------------------------------ */
+
+.control.knob {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  outline: none;
+  cursor: ns-resize;
+  width: 100%;
+}
+
+.control.knob:focus-visible .knob-dial {
+  filter: drop-shadow(0 0 5px rgba(40, 34, 26, 0.8));
+}
+
+/* The dial: the photograph of the knob and the drawn scale share one square. */
+.knob-dial {
+  position: relative;
+  width: 100%;
+  max-width: 122px;
+  aspect-ratio: 1 / 1;
+}
+
+/* The knob itself, from a photograph of a vintage bakelite knob: fluted skirt, domed
+ * cap, ivory arrow. Its own scale was cleaned off the sprite, so this control's
+ * numbers are the ones cut into the plate around it. */
+.knob-rotor {
+  position: absolute;
+  inset: 18.5%;
+  background: url(assets/knob.png) center / 100% 100% no-repeat;
+  /* A knob is a physical object standing off the plate: it casts. */
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.42));
+  transition: transform 40ms linear;
+  will-change: transform;
+}
+
+.control.knob.dragging .knob-rotor {
+  transition: none;
+}
+
+.knob-scale {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* The engraved circle the knob sits inside: one hairline, cut into the plate. */
+.knob-groove {
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.13);
+  stroke-width: 2;
+}
+
+/* The travelled arc, in ink rather than colour: this is an engraved scale. */
+.knob-filled {
+  fill: none;
+  stroke: #34302a;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  opacity: 0.5;
+}
+
+/* A tick under each number, and a longer one at unity. */
+.knob-tick {
+  stroke: #3d3830;
+  stroke-width: 0.9;
+  opacity: 0.62;
+}
+
+.knob-zero {
+  stroke: #2f2b25;
+  stroke-width: 1.3;
+  opacity: 0.8;
+}
+
+/* **The numbers.** Cut, not printed: a light edge below the letter and the letter in
+ * the plate's own shadow. Each one is turned to read outward, as a dial of this age
+ * letters its ring. */
+.knob-num {
+  font-family: inherit;
+  font-size: 7.4px;
+  font-weight: 600;
+  letter-spacing: 0;
+  fill: #302c26;
+  opacity: 0.9;
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.5);
+  stroke-width: 0.3px;
+  stroke-linejoin: round;
+}
+
+.legend {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  margin-top: -1px;
+}
+
+.legend-name {
+  font-size: 10.5px;
+  letter-spacing: 0.19em;
+  text-transform: uppercase;
+  color: #22201d;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.readout {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: #efe6cd;
+  padding: 1px 7px;
+  min-width: 62px;
+  text-align: center;
+  background: #201c17;
+  border-radius: 2px;
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.7),
+    0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+body:not(.powered) .control {
+  opacity: 0.55;
+}
+
+/* --- a switch ---------------------------------------------------------- */
+
+.control.switch {
+  appearance: none;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  border-radius: 2px;
+  padding: 6px 9px 5px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  cursor: pointer;
+  font: inherit;
+  color: #17150f;
+  background: linear-gradient(180deg, #d9d6cd 0%, #bdbab1 55%, #a9a69d 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+    0 1px 1px rgba(0, 0, 0, 0.25);
+  min-width: 92px;
+}
+
+.control.switch:hover {
+  border-color: rgba(0, 0, 0, 0.5);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.45), rgba(0, 0, 0, 0.04));
+}
+
+.control.switch:focus-visible {
+  outline: 2px solid #3a342c;
+  outline-offset: 2px;
+}
+
+.switch-lamp {
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: #6f7376;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.5);
+  transition: background 140ms ease;
+}
+
+.control.switch.on .switch-lamp {
+  background: linear-gradient(180deg, #f8c47a, var(--lamp));
+  box-shadow: 0 0 7px rgba(232, 163, 74, 0.6);
+}
+
+.switch-label {
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #4a463f;
+}
+
+.switch-position {
+  font-size: 11.5px;
+  color: #1b1916;
+}
+
+/* --- the meter --------------------------------------------------------- */
+
+.meter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.meter-svg {
+  width: 100%;
+  height: auto;
+  /* The window sits proud of the plate, inside a brass bezel. */
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.42));
+}
+
+.meter-face {
+  fill: #efe6cf;
+  stroke: var(--brass-dim);
+  stroke-width: 3;
+}
+
+/* The inner rule a printed scale sits inside. */
+.meter-inner {
+  fill: none;
+  stroke: rgba(60, 52, 38, 0.45);
+  stroke-width: 1;
+}
+
+/* The scale is printed on the face: ink on ivory, not light on dark. */
+.meter-arc {
+  fill: none;
+  stroke: rgba(30, 25, 18, 0.7);
+  stroke-width: 1.1;
+}
+
+.meter-tick {
+  stroke: var(--ink);
+}
+
+.meter-tick.major {
+  stroke-width: 1.6;
+  opacity: 0.85;
+}
+
+.meter-tick.minor {
+  stroke-width: 0.8;
+  opacity: 0.45;
+}
+
+.meter-label {
+  fill: var(--ink);
+  font-size: 9.5px;
+  font-family: inherit;
+  letter-spacing: 0.02em;
+  opacity: 0.85;
+}
+
+.meter-title {
+  fill: #2a251d;
+  font-size: 9px;
+  font-family: inherit;
+  letter-spacing: 0.22em;
+  opacity: 0.75;
+}
+
+.meter-unit {
+  fill: #4a4436;
+  font-size: 8.5px;
+  font-family: inherit;
+  letter-spacing: 0.12em;
+  opacity: 0.7;
+}
+
+.meter-plate text {
+  fill: #3b352a;
+  font-family: inherit;
+  font-size: 8px;
+  letter-spacing: 0.28em;
+  opacity: 0.55;
+}
+
+.meter-plate .meter-fitted {
+  font-size: 8.5px;
+  letter-spacing: 0.16em;
+  opacity: 0.72;
+}
+
+.meter-needle {
+  transform-box: view-box;
+}
+
+/* An ink needle on a cream face: dark, thin, with the weight of a real arm. */
+.needle-shaft {
+  stroke: var(--needle);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  filter: drop-shadow(0.8px 0.8px 0.5px rgba(255, 255, 255, 0.55));
+}
+
+.needle-hub {
+  fill: #2c251d;
+  stroke: rgba(0, 0, 0, 0.7);
+  stroke-width: 1;
+}
+
+.meter-glass {
+  fill: url(#glass);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.meter-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 11%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.gr-readout {
+  font-size: 14px;
+  color: #241f18;
+  min-width: 30px;
+  text-align: right;
+}
+
+.gr-unit {
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  color: #4e4738;
+}
+
+/* The channel letter, engraved at the top of the bezel. */
+.meter-channel {
+  position: absolute;
+  top: 4%;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 10px;
+  letter-spacing: 0.3em;
+  color: #3a3429;
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+body:not(.powered) .meter {
+  filter: saturate(0.25) brightness(0.82);
+}
+
+/* --- the bottom rail --------------------------------------------------- */
+
+.rail {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.16);
+}
+
+.rail-left,
+.rail-mid,
+.rail-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rail-left {
+  flex: 0 0 var(--bay-w);
+  justify-content: flex-start;
+  padding-left: 4px;
+}
+
+.rail-right {
+  flex: 0 0 var(--bay-w);
+  justify-content: flex-end;
+  padding-right: 4px;
+}
+
+.rail-mid {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+/* The pilot lamp: off it is a dark glass dome; on it is the only saturated colour on the
+ * panel. */
+.power {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  background:
+    radial-gradient(circle at 38% 32%, rgba(255, 255, 255, 0.34), transparent 46%),
+    radial-gradient(circle at 50% 55%, #4a4238, #221d18 70%);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.75),
+    0 0 0 2px rgba(0, 0, 0, 0.2),
+    0 0 0 3px rgba(190, 194, 197, 0.75),
+    0 0 0 4px rgba(0, 0, 0, 0.18);
+  transition: background 160ms ease, box-shadow 200ms ease;
+}
+
+.power.on {
+  background:
+    radial-gradient(circle at 38% 32%, rgba(255, 255, 255, 0.6), transparent 42%),
+    radial-gradient(circle at 50% 52%, var(--lamp), #8a4c14 62%, #4a2708 100%);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.4),
+    0 0 0 2px rgba(0, 0, 0, 0.2),
+    0 0 0 3px rgba(190, 194, 197, 0.85),
+    0 0 0 4px rgba(0, 0, 0, 0.18),
+    0 0 14px rgba(232, 163, 74, 0.55);
+}
+
+.power:focus-visible {
+  outline: 2px solid #3a342c;
+  outline-offset: 5px;
+}
+
+.power-legend {
+  font-size: 9.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #4a463f;
+}
+
+/* A small engraved note at the right of the rail, where a real unit carries its
+ * headroom or its own model number. */
+.rail-note {
+  font-size: 8.5px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #5a564e;
+  opacity: 0.85;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+/* --- the registration mark, the dialogs and the toast -------------------
+ *
+ * The dialogs follow the plate rather than the operating system: a bakelite card
+ * with ivory legends and a brass edge, so a reminder that appears over the panel
+ * looks like part of the instrument and not like a browser warning. They are drawn
+ * as if engraved because everything else on this panel is.
+ */
+
+.lic-chip {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 9.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #4a463f;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.lic-chip:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: #2a2620;
+}
+
+.lic-chip.ok {
+  color: #3f4a34;
+}
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 3%;
+  background: rgba(12, 10, 9, 0.72);
+  backdrop-filter: blur(3px);
+}
+
+.modal.open {
+  display: flex;
+  animation: modal-in 0.16s ease both;
+}
+
+@keyframes modal-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 430px;
+  max-height: 92%;
+  overflow-y: auto;
+  padding: 22px 24px 16px;
+  border-radius: 5px;
+  border: 1px solid #0e0c0a;
+  background:
+    linear-gradient(180deg, #2b2724 0%, #1d1a17 60%, #171412 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 30px 70px rgba(0, 0, 0, 0.6);
+  color: #ece2cc;
+}
+
+.modal-kicker {
+  margin: 0 0 8px;
+  font-size: 9.5px;
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: #c9a265;
+}
+
+.modal-card h2 {
+  margin: 0 0 10px;
+  font-size: 17px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #f6efdd;
+}
+
+.modal-card p {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #bdb3a0;
+}
+
+.modal-card p b {
+  color: #f6efdd;
+}
+
+.modal-card .price {
+  color: #e8c48b;
+}
+
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 14px 0 10px;
+}
+
+.modal-btn {
+  border: 1px solid rgba(236, 226, 204, 0.22);
+  border-radius: 4px;
+  padding: 7px 13px;
+  background: rgba(255, 255, 255, 0.03);
+  color: #ece2cc;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.modal-btn:hover {
+  border-color: rgba(201, 162, 101, 0.7);
+  background: rgba(201, 162, 101, 0.12);
+}
+
+.modal-btn.primary {
+  border-color: #8a6c3f;
+  background: linear-gradient(180deg, #e8c48b, #c9a265);
+  color: #20180a;
+  font-weight: 600;
+}
+
+.modal-btn.primary:hover {
+  background: linear-gradient(180deg, #f0d29f, #d4ae72);
+}
+
+.modal-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.modal-note {
+  font-size: 11px !important;
+  color: #8e887c !important;
+}
+
+.modal-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: #c9a265;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.modal-link:hover {
+  color: #e8c48b;
+}
+
+/* The registration form: the same field shape as the panel's readouts. */
+.lic-state {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #e0a3a3;
+}
+
+.lic-state.ok {
+  color: #a9c48d;
+}
+
+.reg-form label {
+  display: block;
+  margin: 10px 0 4px;
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #8e887c;
+}
+
+.reg-form input,
+.reg-form textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 3px;
+  border: 1px solid #3a342c;
+  background: #131110;
+  color: #f6efdd;
+  font: inherit;
+  font-size: 12px;
+  resize: vertical;
+}
+
+.reg-form input:focus,
+.reg-form textarea:focus {
+  outline: none;
+  border-color: #8a6c3f;
+  box-shadow: 0 0 0 2px rgba(201, 162, 101, 0.18);
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 70;
+  transform: translateX(-50%);
+  max-width: 80%;
+  padding: 8px 14px;
+  border-radius: 4px;
+  border: 1px solid #4a3f2e;
+  background: rgba(23, 20, 18, 0.96);
+  color: #ece2cc;
+  font-size: 11.5px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+}
+
+.toast[hidden] {
+  display: none;
+}
+
+/* --- the corner grip --------------------------------------------------- */
+
+.grip {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  opacity: 0.45;
+  background: repeating-linear-gradient(135deg, transparent 0 3px, rgba(40, 40, 40, 0.5) 3px 4px);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+
+.grip:hover {
+  opacity: 0.85;
+}
+
+/* --- reduced motion ---------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .knob-rotor,
+  .power,
+  .switch-lamp {
+    transition: none;
+  }
+}

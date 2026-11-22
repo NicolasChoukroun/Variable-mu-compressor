@@ -1,0 +1,43 @@
+# Build output
+target/
+binaries-old/
+node_modules/
+ui/node_modules/
+ui/dist/
+plugin/src/ui.html
+
+# **The deliverables folder.** The builds stage everything into binaries\ at the project
+# root; the folder itself is kept in the repository (an empty folder is not tracked by
+# git, hence the .gitkeep) so the first build has somewhere to write and so the path is
+# visible in a fresh clone.
+binaries/*
+!binaries/.gitkeep
+
+# The cargo workspace writes every member's artifacts to the root target\
+engine/target/
+plugin/target/
+src-tauri/target/
+
+# Tauri's generated capabilities/schemas are rebuilt by tauri-build
+src-tauri/gen/
+
+# The original JUCE project, kept as an archive rather than as source
+Useful files/
+
+# Editor and OS droppings
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# The generated site: `website/build.py` writes it, `buildweb.ps1` uploads it.
+# The pages are output, not source - edit build.py.
+website/dist/
+
+# The FTP password must never reach the repository
+ftp-config.ps1
+.ftp-state.json
+
+# vite
+vite.config.ts.timestamp-*

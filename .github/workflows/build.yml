@@ -1,0 +1,177 @@
+# Build the macOS and Linux releases on GitHub, and test every platform on the way.
+#
+# `buildmac.ps1` and `buildunix.ps1` start this with:
+#     gh workflow run build.yml -f platforms=macos|linux
+# and download the artifact named "binaries".
+#
+# **The panel is built first.** The plugin embeds it with `include_str!`, so a checkout
+# that has not run the assembler has no `ui.html` and will not compile. That is not a
+# workaround: the page is generated from TypeScript, and a build has to run its own
+# compiler rather than trust a file somebody committed by hand.
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which platform to build and publish as the `binaries` artifact
+        type: choice
+        options: [linux, macos, all]
+        default: all
+
+env:
+  CARGO_TERM_COLOR: always
+  # So a build does not fail on a warning that a newer rustc invented.
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # A quick gate on Linux: fmt, clippy and the tests. Runs on every push.
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the panel
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Confirm the panel was generated
+        run: test -s plugin/src/ui.html
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --release -- -D warnings
+      - name: Test
+        run: cargo test --release
+
+  # ---------------------------------------------------------------------------
+  # The Linux release: bundles, the standalone and its packages.
+  linux:
+    name: linux
+    if: github.event_name == 'workflow_dispatch' && (inputs.platforms == 'linux' || inputs.platforms == 'all')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libasound2-dev \
+            librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the panel
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Install the bundler
+        run: |
+          cargo install --path "$(cargo metadata --format-version 1 --no-deps \
+            | python3 -c 'import json,sys;d=json.load(sys.stdin);print([p["manifest_path"] for p in d["packages"] if p["name"]=="nih_plug"][0])' \
+            | xargs dirname)/cargo_nih_plug"
+      - name: Bundle
+        run: cargo nih-plug bundle variablemu-plugin --release
+      - name: Build the app and its packages
+        run: |
+          npm install --no-audit --no-fund
+          npx tauri build --bundles deb,rpm,appimage
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp -r target/bundled/* out/
+          cp target/release/variablemu out/ 2>/dev/null || true
+          find target/release/bundle -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
+            | while read -r f; do cp "$f" out/; done
+          # One archive of the two bundles, so a download can carry them under their
+          # product names and the packaging helper can unpack them back out.
+          (cd target/bundled && tar czf ../../out/VariableMUCompressor-Plugins-Linux-*.tar.gz .) 2>/dev/null || true
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: out/**
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # The macOS release: both architectures, bundles, the app and its packages.
+  macos:
+    name: macos
+    if: github.event_name == 'workflow_dispatch' && (inputs.platforms == 'macos' || inputs.platforms == 'all')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the panel
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Install the bundler
+        run: |
+          cargo install --path "$(cargo metadata --format-version 1 --no-deps \
+            | python3 -c 'import json,sys;d=json.load(sys.stdin);print([p["manifest_path"] for p in d["packages"] if p["name"]=="nih_plug"][0])' \
+            | xargs dirname)/cargo_nih_plug"
+      - name: Bundle (Apple Silicon)
+        run: cargo nih-plug bundle variablemu-plugin --release
+      - name: Build the app and its packages
+        run: |
+          npm install --no-audit --no-fund
+          npx tauri build --bundles app,dmg
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp -r target/bundled/* out/
+          find target/release/bundle -name '*.dmg' -o -name '*.app' | while read -r f; do
+            if [ -d "$f" ]; then ditto -c -k --sequesterRsrc --keepParent "$f" "out/$(basename "$f" .app).app.tar.gz" 2>/dev/null || true
+            else cp "$f" out/; fi
+          done
+          (cd target/bundled && tar czf ../../out/VariableMUCompressor-Plugins-macOS-*.zip .) 2>/dev/null || true
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: out/**
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # The Windows and macOS test legs, so a PR cannot break a platform the author
+  # cannot build.
+  build:
+    name: build (${{ matrix.os }})
+    if: github.event_name != 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the panel
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Test
+        run: cargo test --release

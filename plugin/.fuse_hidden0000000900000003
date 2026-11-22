@@ -1,0 +1,52 @@
+[package]
+name = "variablemu-plugin"
+version = "0.1.7"
+edition = "2021"
+rust-version = "1.89"
+description = "Variable MU - a vari-mu compressor, as VST3 and CLAP"
+authors = ["Nicolas Choukroun"]
+license = "AGPL-3.0-or-later"
+
+[lib]
+# `cdylib` is what the host loads; `lib` is so `cargo test` can build the unit tests
+# off the same source.
+name = "variablemu_plugin"
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+# The engine, shared with the app and the plugins. A path dependency: there is one
+# implementation of the compressor and this crate always carries it.
+variablemu-engine = { path = "../engine" }
+
+# The parameters, the meter and the panel protocol. Shared with the standalone app,
+# which is why they are not defined here: see `core/`.
+variablemu-core = { path = "../core" }
+
+# nih-plug is not on crates.io, so it is pinned to a commit. Bumping it is a
+# deliberate job: check the `Plugin` and `Editor` traits still match before moving
+# the rev. The same rev NikVerb uses, so both plugins behave the same way in a host.
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+
+# The editor is a webview child window. Keeping the dependency target-scoped means
+# a platform without one builds without it at all, and falls back to the host's own
+# generic UI.
+#
+# `parking_lot` and `serde_json` are here rather than above because `editor.rs` is the
+# only file in this crate that uses them: the parameters and the message types moved to
+# `variablemu-core`. A Linux build compiles none of that file, so a missing entry here
+# would only surface on Windows or macOS.
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+parking_lot = "0.12"
+serde_json = "1"
+wry = "0.57"
+# wry 0.57 speaks raw-window-handle 0.6; nih-plug's editor trait speaks 0.5. The
+# adapter between the two lives in `editor.rs`.
+raw-window-handle = "0.6"
+
+[build-dependencies]
+# Icon + version strings in the binaries. Windows only; a missing rc.exe is a
+# warning, not a failure (see build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+# The release profile lives in the workspace root's Cargo.toml.

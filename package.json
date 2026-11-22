@@ -1,0 +1,14 @@
+{
+  "name": "variablemucompressor",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Variable MU Compressor - the Tauri app's toolchain, and the panel's build",
+  "scripts": {
+    "panel": "npm --prefix ui run build",
+    "tauri": "tauri",
+    "app": "npm run panel && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

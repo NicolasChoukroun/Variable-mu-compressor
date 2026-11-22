@@ -1,0 +1,20 @@
+[package]
+name = "variablemu-engine"
+version = "0.1.7"
+edition = "2021"
+description = "Variable MU engine: a vari-mu compressor with five valve models"
+authors = ["Nicolas Choukroun"]
+license = "AGPL-3.0-or-later"
+rust-version = "1.89"
+
+[lib]
+name = "variablemu_engine"
+path = "src/lib.rs"
+
+[dependencies]
+# Deliberately empty. A compressor this size does not need a dependency, and
+# keeping it that way is what lets the crate be tested, fuzzed and embedded
+# without dragging a graph of crates into someone else's plugin.
+
+# The release profile lives in the workspace root's Cargo.toml: a member's copy is
+# ignored by cargo (and warned about on every build).

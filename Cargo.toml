@@ -1,0 +1,20 @@
+# The workspace: four crates, built together so `Cargo.lock` pins one set of
+# versions for all of them, and so `cargo test` at the root tests everything.
+#
+#   engine/     the DSP, the five valve models and the parameters (no host dependency)
+#   core/       the parameters, the meter and the panel protocol (no build script)
+#   plugin/     the VST3/CLAP library (nih-plug) and its WebView editor
+#   src-tauri/  the standalone desktop app (Tauri + the engine)
+#
+# `core` exists so the app can share the plugin's parameter model without linking the
+# plugin: see the note in src-tauri/Cargo.toml.
+
+[workspace]
+resolver = "2"
+members = ["engine", "core", "plugin", "src-tauri"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

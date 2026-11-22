@@ -1,0 +1,30 @@
+[package]
+name = "variablemu-core"
+version = "0.1.7"
+edition = "2021"
+rust-version = "1.89"
+description = "Variable MU Compressor - the parameter model, the meter and the panel protocol, shared by the plugin and the app"
+authors = ["Nicolas Choukroun"]
+license = "AGPL-3.0-or-later"
+
+[lib]
+name = "variablemu_core"
+path = "src/lib.rs"
+
+# **No build script, on purpose.** A build script here would carry a Windows
+# resource, and a resource propagates into anything that links this crate - which is
+# both the plugin and the app. Two VERSION resources in one binary is a link error
+# (CVT1100). See the note in src-tauri/Cargo.toml.
+
+[dependencies]
+# The engine, shared with the app and the plugin: one implementation of the
+# compressor, carried by every shell.
+variablemu-engine = { path = "../engine" }
+
+# The parameters ARE nih-plug parameters: this crate defines the ten controls and
+# nothing here may drift from what a host sees.
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+parking_lot = "0.12"
