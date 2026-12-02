@@ -11,6 +11,7 @@ import {
   askLicense,
   askSession,
   buyLicense,
+  checkLicense,
   deletePreset,
   hasHost,
   listPresets,
@@ -1203,6 +1204,45 @@ function renderLicence(who: string | null, devices: Devices | null = null): void
 function showRegister(): void {
   el('register')?.classList.add('open');
   el<HTMLInputElement>('reg-name')?.focus();
+  // **Ask the server first.** Registration is the one step that needs the network, and
+  // it must never be a mystery discovered after the key is typed: an offline machine,
+  // or an address that has been redirected, is reported here before the form is used.
+  void checkLicenceServer();
+}
+
+/** Ask the host whether the licence server answers, and that it is the real one. */
+function checkLicenceServer(): void {
+  const line = el('reg-net-state');
+  const hint = el('reg-net-hint');
+  const retry = el<HTMLButtonElement>('reg-net-retry');
+  if (line) {
+    line.textContent = 'Checking the licence server...';
+    line.classList.remove('bad');
+  }
+  if (hint) hint.hidden = true;
+  if (retry) retry.hidden = true;
+  el('reg-net')?.classList.remove('bad');
+  checkLicense();
+}
+
+/**
+ * The answer to `license.check`, drawn in the registration box.
+ *
+ * Success is one quiet line; failure says why — the host's words, verbatim — and
+ * repeats that the network is needed for registration only, with Try again. Nothing was
+ * attempted, so this is not a Success/Failed result box.
+ */
+function paintServerCheck(error: string | null): void {
+  const line = el('reg-net-state');
+  const hint = el('reg-net-hint');
+  const retry = el<HTMLButtonElement>('reg-net-retry');
+  el('reg-net')?.classList.toggle('bad', !!error);
+  if (line) {
+    line.classList.toggle('bad', !!error);
+    line.textContent = error ?? 'The licence server answered, and it is the real one.';
+  }
+  if (hint) hint.hidden = !error;
+  if (retry) retry.hidden = !error;
 }
 
 /**
@@ -1602,6 +1642,9 @@ function bindSessionUi(): void {
   });
   el('upd-later')?.addEventListener('click', () => closeModal(el('update')));
   el('reg-submit')?.addEventListener('click', submitRegistration);
+  // Re-run the server check without closing the box, so a customer who plugged the
+  // cable back in does not have to reopen the registration window.
+  el('reg-net-retry')?.addEventListener('click', checkLicenceServer);
   el('reg-buy')?.addEventListener('click', () => buyLicense());
   el('reg-remove')?.addEventListener('click', () => unregisterLicense());
   el('reg-activate')?.addEventListener('click', () => activateLicense());
@@ -1880,6 +1923,12 @@ window.ku = {
     if (who) {
       const note = el('reg-note');
       if (note) note.textContent = `Registered to ${who}.`;
+    }
+    // **The server check** reports in the registration box's own line, not in a result
+    // box: nothing was attempted, so there is no Success or Failed to announce.
+    if (action === 'check') {
+      paintServerCheck(error ?? null);
+      return;
     }
     // Every action the customer asked for ends in a box. `status` is the passive
     // read when the registration box opens, so it only reports when the customer

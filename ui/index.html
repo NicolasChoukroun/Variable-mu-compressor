@@ -29,7 +29,7 @@
           <span class="brand">VARIABLE <em>MU</em> COMPRESSOR</span>
           <!-- The version belongs to the name: it is the plate's own small print,
                read left to right with it. -->
-          <span class="ver" id="brand-ver">v0.1.22</span>
+          <span class="ver" id="brand-ver">v0.1.25</span>
         </div>
         <div class="right">
           <!-- The patch door. It sits with the other legends on the plate and opens
@@ -148,6 +148,14 @@
         <p class="lic-state no" id="reg-state">Unregistered</p>
         <p class="modal-note" id="reg-note">The licence key is the one e-mailed after the purchase.
         Name and e-mail must be typed exactly as they were given at the order.</p>
+        <!-- The licence server check, run when the box opens: registration is the one
+             step that needs the network, and a redirected address must not look like a
+             working server. The hint below the reason is always true, so it is here. -->
+        <div class="reg-net" id="reg-net" role="status">
+          <p class="modal-note" id="reg-net-state"></p>
+          <p class="modal-note" id="reg-net-hint" hidden>Registration needs an internet connection. That is the only step that does: once this computer is registered, the product works offline.</p>
+          <button class="modal-link" id="reg-net-retry" type="button" hidden>Try again</button>
+        </div>
         <div class="reg-form">
           <label for="reg-name">Name</label>
           <input type="text" id="reg-name" autocomplete="name" spellcheck="false" placeholder="Your name">

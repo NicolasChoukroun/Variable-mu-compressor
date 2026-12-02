@@ -1,6 +1,6 @@
 [package]
 name = "variablemu-core"
-version = "0.1.22"
+version = "0.1.25"
 edition = "2021"
 rust-version = "1.89"
 description = "Variable MU Compressor - the parameter model, the meter and the panel protocol, shared by the plugin and the app"

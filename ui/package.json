@@ -1,7 +1,7 @@
 {
   "name": "variablemu-ui",
   "private": true,
-  "version": "0.1.22",
+  "version": "0.1.25",
   "type": "module",
   "description": "The Variable MU panel: one TypeScript source, drawn by the plugin editor and by the Tauri app",
   "scripts": {

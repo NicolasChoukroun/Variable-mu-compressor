@@ -114,7 +114,7 @@ export interface Reply {
 }
 
 /** The four things the page can ask about the licence. */
-export type LicenceAction = 'register' | 'unregister' | 'activate' | 'status';
+export type LicenceAction = 'register' | 'unregister' | 'activate' | 'status' | 'check';
 
 /** Apply a structured reply from the app's bridge.
  *
@@ -200,6 +200,14 @@ export function activateLicense(): void {
 
 export function askLicense(): void {
   send({ cmd: 'license.status' });
+}
+
+/** **Is the licence server reachable, and really ours?** Sent when the registration
+ *  box opens: the host asks the server to sign a fresh challenge, which an offline
+ *  machine cannot answer and a redirected address cannot sign. The answer arrives as
+ *  a licence reply with `action: 'check'`, and the box shows it in place. */
+export function checkLicense(): void {
+  send({ cmd: 'license.check' });
 }
 
 export function buyLicense(): void {

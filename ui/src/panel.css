@@ -1561,6 +1561,25 @@ body:not(.powered) .meter {
   color: #a9c48d;
 }
 
+/* The registration box's line about the licence server. A quiet sentence when it
+   answered and is the real one; the host's reason in red when it did not, with the
+   one-line hint and Try again. */
+.reg-net:empty {
+  display: none;
+}
+
+.reg-net p {
+  margin: 0 0 3px;
+}
+
+.reg-net #reg-net-state.bad {
+  color: #e0a3a3 !important;
+}
+
+.reg-net #reg-net-retry {
+  margin-top: 2px;
+}
+
 .reg-form label {
   display: block;
   margin: 10px 0 4px;

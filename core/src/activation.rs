@@ -25,6 +25,13 @@
 //! The hardware id never leaves the machine in the clear: it is SHA-256 of a
 //! fixed prefix plus the platform's own machine identifier, so the server can
 //! tell two machines apart but cannot recover either one.
+//!
+//! **Keeping the copies in step.** This file exists in more than one place: the
+//! template in license_manager/templates, one per product, and — for NikVerb —
+//! a second copy under plugin/src that the plugin compiles instead. They must be
+//! identical; when one lags, that build fails with a missing function or, worse,
+//! carries an old server key and is refused at registration. `tools/check_clients.py`
+//! compares them all and names the ones out of step; run it after touching this file.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -35,6 +42,26 @@ use std::time::Duration;
 pub const API: &str = "https://license.nikkoid.com/api.php";
 
 const USER_AGENT: &str = concat!("Nikkoid-Activation/1 ", env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+
+/// **The licence server's identity key** (Ed25519, public half).
+///
+/// The server signs a fresh random challenge before a registration is accepted,
+/// and this key is what checks the signature. Nothing else can produce it, so a
+/// hosts-file entry, a DNS change or a proxy that answers in place of the real
+/// server is caught before a key is sent — see `check_server`.
+///
+/// Written by tools/make_server_key.py; the private half is in the server's
+/// config.php and on Nikkoid's key backup, never here.
+const SERVER_PUBKEY: [u8; 32] = [
+    0x90, 0x93, 0xe6, 0x64, 0xce, 0x54, 0x10, 0xc4,
+    0x92, 0xf5, 0xc3, 0x09, 0x53, 0xd4, 0x55, 0xf5,
+    0xaa, 0x0d, 0xaa, 0x7c, 0xdd, 0xd1, 0x7a, 0x72,
+    0x6e, 0x90, 0x1a, 0x54, 0xec, 0x48, 0xa4, 0xc0,
+];
+
+/// The fixed text the server signs in front of the challenge, in bytes. It keeps
+/// this signature from ever being valid as anything else the server signs.
+const SERVER_PROOF: &str = "nikkoid-server-1\n";
 
 /// What the server answered, remembered locally so the Info box can show the
 /// numbers without a network call.
@@ -202,12 +229,136 @@ fn parse(text: &str) -> Option<Activation> {
     })
 }
 
+// ------------------------------------------------------------------ server identity
+
+/// 32 random-looking bytes as 64 lower-case hex characters, for the server to sign.
+///
+/// The standard library has no random number generator, and this is the one place
+/// that needs one. A `RandomState` is seeded from the system's entropy pool; four of
+/// them, plus the clock and the process id, are hashed into the challenge. That is
+/// enough for its only job: the nonce must be *fresh*, because a fake server cannot
+/// sign it at all, and one that captured an old answer cannot make it fit this one.
+fn server_nonce() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = Sha256::new();
+    for _ in 0..4 {
+        let mut s = RandomState::new().build_hasher();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        s.write_u64(nanos);
+        h.update(s.finish().to_le_bytes());
+    }
+    h.update(std::process::id().to_le_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hexval(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn unhex64(s: &str) -> Option<[u8; 64]> {
+    let b = s.as_bytes();
+    if b.len() != 128 {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    for i in 0..64 {
+        out[i] = (hexval(b[i * 2])? << 4) | hexval(b[i * 2 + 1])?;
+    }
+    Some(out)
+}
+
+/// **Is the address really the licence server?**
+///
+/// TLS already authenticates the certificate, but a hosts-file entry pointing
+/// license.nikkoid.com at another machine, or anything else answering in its place,
+/// can still say "ok" — and a registration that never took a slot would look like a
+/// success. So before any registration call this asks the server to sign a fresh
+/// random challenge, and refuses to go on unless the signature checks out against
+/// the key compiled into this program.
+///
+/// The messages it returns are meant to be shown as they are: one says the server
+/// could not be reached (and that only registration needs the network), the other
+/// says something is impersonating it.
+pub fn check_server(app: &str) -> Result<(), String> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let nonce = server_nonce();
+    let body = format!(
+        "{{\"action\":\"hello\",\"app\":{},\"nonce\":{}}}",
+        json_str(app),
+        json_str(&nonce)
+    );
+    // The hello is read here rather than through `post`, because the refusals it can
+    // meet are not the ones a registration meets: the most likely is a server older
+    // than this program, which does not know the action at all.
+    let text = post_text(&body)?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+        "The licence server's answer was not understood. The address may not be answering \
+         as the licence server at all — nothing was changed."
+            .to_string()
+    })?;
+    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+        let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
+        let msg = v.get("error").and_then(|m| m.as_str()).unwrap_or("");
+        return Err(match code {
+            "not_configured" => format!(
+                "{msg}\n\nThe licence server cannot take registrations yet. Please try again \
+                 later, or contact us."
+            ),
+            "rate_limited" => msg.to_string(),
+            _ => format!(
+                "The licence server at license.nikkoid.com did not answer the identity check \
+                 (\"{code}\"). It may be older than this program: update server/ on the server. \
+                 Nothing was changed, and the product keeps working offline."
+            ),
+        });
+    }
+    if v.get("nonce").and_then(|x| x.as_str()) != Some(nonce.as_str()) {
+        return Err(
+            "The licence server's answer was for a different request. Nothing was \
+             changed — please try again."
+                .to_string(),
+        );
+    }
+    let sig = unhex64(v.get("sig").and_then(|x| x.as_str()).unwrap_or("")).ok_or_else(|| {
+        "The licence server did not prove who it is, so registration was refused.\n\n\
+         The server software there may be older than this program: update server/ on \
+         license.nikkoid.com."
+            .to_string()
+    })?;
+    let vk = VerifyingKey::from_bytes(&SERVER_PUBKEY)
+        .map_err(|_| "Internal error: the server key built into this program is invalid.".to_string())?;
+    let msg = format!("{SERVER_PROOF}{nonce}");
+    vk.verify_strict(msg.as_bytes(), &Signature::from_bytes(&sig)).map_err(|_| {
+        "The answer did not come from the real licence server.\n\n\
+         Something between this computer and nikkoid.com is answering in its place — \
+         usually a hosts-file entry, a DNS change or a filtering proxy. Registration is \
+         refused until license.nikkoid.com reaches the real server.\n\n\
+         The program itself keeps working offline: nothing else depends on this check."
+            .to_string()
+    })?;
+    Ok(())
+}
+
 // ------------------------------------------------------------------ the calls
 
 /// Take a device slot for this machine and store the activation.
 ///
 /// `dir` is the folder that holds `license.txt`; `app` is the product id.
+///
+/// **The only step that needs the internet** — and the slot is taken only from a
+/// server that proved it is ours (`check_server`), so a redirected address cannot
+/// fake a registration.
 pub fn activate(dir: &Path, app: &str, name: &str, email: &str, key: &str) -> Result<Activation, String> {
+    check_server(app)?;
     let device = device_id()?;
     let body = request(app, name, email, key, &device, true);
     let reply = post_json(&body)?;
@@ -230,6 +381,7 @@ pub fn activate(dir: &Path, app: &str, name: &str, email: &str, key: &str) -> Re
 /// cannot be freed while offline, or a machine could "unregister" by pulling
 /// its network cable.
 pub fn release(dir: &Path, app: &str, name: &str, email: &str, key: &str) -> Result<(), String> {
+    check_server(app)?;
     let device = device_id()?;
     let body = request(app, name, email, key, &device, false);
     post_json(&body)?;
@@ -242,6 +394,7 @@ pub fn release(dir: &Path, app: &str, name: &str, email: &str, key: &str) -> Res
 /// Refreshing keeps the last known numbers when the network is down, so an
 /// offline Info box shows what it showed at registration instead of nothing.
 pub fn refresh(dir: &Path, app: &str, name: &str, email: &str, key: &str) -> Result<Activation, String> {
+    check_server(app)?;
     let device = device_id()?;
     let body = format!(
         "{{\"action\":\"status\",\"app\":{},\"name\":{},\"email\":{},\"key\":{},\"device\":{}}}",
@@ -290,11 +443,48 @@ struct Reply {
     left: u32,
 }
 
-/// One HTTPS POST, and the reply read as JSON.
+/// One HTTPS POST, and the answer as a JSON object.
 ///
-/// **ureq 3.** NikSQL ships ureq 2, whose call is written differently; in that
-/// app this function is the only difference in the file (see its copy).
+/// A refusal (quota full, blocked licence) is an answer, not a transport failure:
+/// its body says why, and that is what the customer needs to see.
+fn post(body: &str) -> Result<serde_json::Value, String> {
+    let text = post_text(body)?;
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| "The licence server's answer was not understood. Please try again later.".to_string())?;
+    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+        let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
+        let msg = v
+            .get("error")
+            .and_then(|m| m.as_str())
+            .unwrap_or("The licence server refused the request.");
+        return Err(match code {
+            "quota_full" => format!(
+                "{msg}\n\nIf an old computer is no longer used, unregister it from that machine, \
+                 or write to us and we will free the slot."
+            ),
+            "not_configured" => format!(
+                "{msg}\n\nThe licence server is not able to take registrations yet. \
+                 Please try again later, or contact us."
+            ),
+            _ => msg.to_string(),
+        });
+    }
+    Ok(v)
+}
+
+/// The device counts of an answer.
 fn post_json(body: &str) -> Result<Reply, String> {
+    let v = post(body)?;
+    let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    Ok(Reply { total: n("total"), used: n("used"), left: n("left") })
+}
+
+/// The HTTP call itself: one POST, the answer body as text.
+///
+/// **The only function that differs between products.** NikSQL still ships ureq 2,
+/// whose request is written differently; only its copy of this function changes,
+/// and `tools/check_clients.py` compares the rest of the file against this one.
+fn post_text(body: &str) -> Result<String, String> {
     let agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(Duration::from_secs(25)))
@@ -313,33 +503,17 @@ fn post_json(body: &str) -> Result<Reply, String> {
         .map_err(|e| format!("Internal error: {e}"))?;
     let mut resp = agent.run(req).map_err(|e| {
         format!(
-            "Cannot reach the licence server (license.nikkoid.com).\nCheck your internet connection and try again.\n\n{e}"
+            "Cannot reach the licence server (license.nikkoid.com).\n\n\
+             Registration needs an internet connection — that is the only step that does. \
+             Once this computer is registered, the product works offline.\n\n\
+             Check the connection and try again.\n\n{e}"
         )
     })?;
-    let text = resp
-        .body_mut()
+    resp.body_mut()
         .with_config()
         .limit(16 << 10)
         .read_to_string()
-        .map_err(|e| format!("The licence server's answer could not be read: {e}"))?;
-    let v: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|_| "The licence server's answer was not understood. Please try again later.".to_string())?;
-    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
-        let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
-        let msg = v
-            .get("error")
-            .and_then(|m| m.as_str())
-            .unwrap_or("The licence server refused the request.");
-        return Err(match code {
-            "quota_full" => format!(
-                "{msg}\n\nIf an old computer is no longer used, unregister it from that machine, \
-                 or write to us and we will free the slot."
-            ),
-            _ => msg.to_string(),
-        });
-    }
-    let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-    Ok(Reply { total: n("total"), used: n("used"), left: n("left") })
+        .map_err(|e| format!("The licence server's answer could not be read: {e}"))
 }
 
 /// A JSON string literal (quotes, backslashes and control characters escaped).

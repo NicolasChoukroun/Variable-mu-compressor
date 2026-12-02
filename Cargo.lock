@@ -4588,7 +4588,7 @@ dependencies = [
 
 [[package]]
 name = "variablemu"
-version = "0.1.22"
+version = "0.1.25"
 dependencies = [
  "cpal",
  "serde",
@@ -4601,7 +4601,7 @@ dependencies = [
 
 [[package]]
 name = "variablemu-core"
-version = "0.1.22"
+version = "0.1.25"
 dependencies = [
  "ed25519-dalek",
  "nih_plug",
@@ -4615,11 +4615,11 @@ dependencies = [
 
 [[package]]
 name = "variablemu-engine"
-version = "0.1.22"
+version = "0.1.25"
 
 [[package]]
 name = "variablemu-plugin"
-version = "0.1.22"
+version = "0.1.25"
 dependencies = [
  "nih_plug",
  "parking_lot",

@@ -386,6 +386,19 @@ pub fn bridge(params: &dyn PanelState, meter: &Meter, host: &dyn HostSync, msg: 
             session::set_licensed(who.is_some());
             Reply::licence_action(who, "status", None)
         }
+        // **Is the licence server reachable, and really ours?** The registration box
+        // asks as soon as it opens, so an offline machine — or one whose
+        // license.nikkoid.com address has been redirected — is told why before a key is
+        // typed. `check_server` has the server sign a fresh challenge and checks the
+        // signature against the key compiled into this build; the reason travels back
+        // verbatim for the panel to show. It changes nothing on disk: `who` is only read.
+        "license.check" => {
+            let who = license::current().map(|l| l.describe());
+            match crate::activation::check_server(license::APP) {
+                Ok(()) => Reply::licence_action(who, "check", None),
+                Err(e) => Reply::licence_action(who, "check", Some(e)),
+            }
+        }
         "license.buy" => {
             if host.open(license::BUY_URL) {
                 Reply::none()

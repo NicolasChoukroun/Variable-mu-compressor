@@ -1,6 +1,6 @@
 [package]
 name = "variablemu"
-version = "0.1.22"
+version = "0.1.25"
 description = "Variable MU Compressor - stereo vari-mu, standalone"
 authors = ["Nicolas Choukroun"]
 edition = "2021"

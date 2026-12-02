@@ -1,6 +1,6 @@
 # Variable MU Compressor changelog
 
-- **0.1.22 build 13** (2026-12-02, Windows): VST3 + CLAP + Standalone + installer built and staged.
+- **0.1.25 build 16** (2026-12-02, Windows): VST3 + CLAP + Standalone + installer built and staged.
 
 ## [Unreleased]
 

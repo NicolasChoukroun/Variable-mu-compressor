@@ -1,6 +1,6 @@
 [package]
 name = "variablemu-engine"
-version = "0.1.22"
+version = "0.1.25"
 edition = "2021"
 description = "Variable MU engine: a vari-mu compressor with five valve models"
 authors = ["Nicolas Choukroun"]
