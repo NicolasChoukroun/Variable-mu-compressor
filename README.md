@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.png" alt="Variable MU Compressor — the MU emblem: a shield of copper and gold around two valves and a gear" width="560">
+</p>
+
 # Variable MU Compressor
 
 A stereo vari-mu compressor for Windows, macOS and Linux — VST3, CLAP and a standalone
@@ -97,42 +101,131 @@ to look at first.
 
 ## Where "weight" comes from
 
-The valve models are not EQ presets. Each one drives the same curve from a different
-place: its own threshold offset, its own progressive exponent, its own timing, and its own
-residual imbalance. Three things follow from that, and the test suite asserts them so a
-change to the models cannot quietly take them away:
+The valve models are not EQ presets and they are not curves drawn to taste. Each one is a
+set of numbers describing a *different remote-cutoff valve*, and the same gain law is
+integrated from them. Three things follow, and the test suite asserts them so a change to
+the models cannot quietly take them away.
 
-- **The ratio climbs with drive.** Measured on the 6386U at 70 % Compression, the local
-  slope runs about 1.7:1 in Compress and reaches about 4.3:1 in Limit.
-- **Odd harmonics dominate.** A 6386 sits in a balanced push-pull stage into a
-  transformer, which cancels even-order distortion by construction. At −12 dBFS the third
-  harmonic sits some 44 dB above the second, and total distortion stays under 0.1 % at
-  1 kHz — the figure the reference unit is specified at.
-- **Release depends on history.** Deeper and longer compression recovers more slowly,
-  because the control capacitor discharges through a valve whose resistance rises with
-  bias. A shallow burst recovers in about 2.5 s; a deep one takes longer.
+**It compresses, and the ratio is what the valve does.** The reference unit's manual prints
+its curve (page 13): about 1.5:1 at 2 dB of reduction, 2:1 at 6 dB, 9:1 at 10 dB, 20:1 max
+past 12 dB in Limit, and a knee that softens the harder it is driven. The engine integrates
+that law per valve and per mode, and the detector hears a blend of the output and the input
+— a loop that hears only the output is mathematically unable to exceed about 2:1 (see the
+changelog). Measured on a mastered mix: **60 % Compress gives 8.4 dB of peak reduction and
+removes 4.7 dB of the mix's dynamic range; 40 % Limit gives 17.2 dB of peak reduction and
+removes 7.1 dB.** The A/B page prints both figures for every take.
+
+**Odd harmonics dominate.** A 6386 sits in a balanced push-pull stage into a transformer,
+which cancels even-order distortion by construction: on the 6386U the third harmonic sits
+about **22 dB above the second**. Total distortion is **0.055 % at −18 dBFS** — a mastering
+unit is clean at nominal level, and the manual's own specification is under 0.1 % at
+1 kHz — rising to **0.8 % when the input is driven 12 dB harder**. That is the "gentle
+tube distortion from higher input gain" the manual describes, and it is what the Input
+control is for.
+
+**Release depends on history.** Deeper and longer compression recovers more slowly,
+because the control capacitor discharges through a valve whose resistance rises with bias.
+A shallow burst recovers in about 1.35 s; a deeper one takes longer, from the same 0.6 s
+setting.
+
+**Valve Drive is the control for hearing the valve distort.** It acts on the gain cell and
+nothing else: the curve is driven harder and the pair is taken off balance, so the added
+harmonics are the valve's own rather than a fuzz box in parallel. At 0 % it is exactly the
+engine the measurements above describe — 0.054 % at −18 dBFS at any Compression setting;
+at 100 % that becomes 3.4 %, and 22.6 % on a −6 dBFS tone. Each valve's figure is its own,
+and the ratio of even to odd order runs from −22 dB on the 6BA6 to −4 dB on the 6SK7: the
+six positions are six valves, not six amounts of one.
+
+**The two channels are two valves.** The left and right sit on opposite sides of balance,
+and each has its own slow drift of operating point (`engine/src/drift.rs`) — a random
+target every second or two, slewed over 180 ms, seeded from the channel and the model so a
+render is still reproducible. That is why the sides do not distort in step: measured on the
+same signal into both, the channels are 79 dB apart with the drive at zero and 32 dB apart
+at full drive. It also moves the level by a few thousandths of a decibel over seconds,
+which is what a supply does and what a static model does not.
+
+### The components, not just the curve
+
+The chain is modelled stage by stage, because each element colours the signal in a way the
+others do not:
+
+| Stage | What it does |
+|---|---|
+| input transformer | 20 Hz–25 kHz band; its core saturates on low-frequency peaks, driven by the **Input** control |
+| 12AX7 first stage | the voltage amplifier: a trace of even order, level-dependent |
+| 5670 gain cell | the compression, and the colour: its conductance falls toward cutoff and its input capacitance closes the top octave as it clamps |
+| 5687 output stage | push-pull, so it cancels even order — except the residue an unbalanced pair leaves |
+| output transformer | DC block, band, leakage roll-off, and a core that saturates with **output** level |
+| 12AL5 rectifier | the detector is a valve diode: a forward drop, so small signals do not move it |
+
+And no two channels of a real unit are the same instrument. Each side draws small, fixed
+tolerances from a seeded hash of the channel and the valve — a per cent or two of gain-cell
+drive, a few per cent of top-octave loss, a fraction of a decibel of threshold, and a trace
+of even-order residue that differs side to side. Linked, the two meters read alike and the
+centre stays put; unlinked, the two sides are audibly two valves. Because the seed is
+fixed, a render is reproducible, and so is a test.
 
 ## The panel
 
-Brushed aluminium, two gain-reduction meters one per channel, a bank of six controls and a
-rail of switches. The layout follows the instrument archetype — a stereo
-limiter-compressor has looked like this since the Fairchild — with our own name on the
-plate.
+Brushed aluminium, two gain-reduction meters one per channel, a bank of three rows of
+controls around a **lit valve window** in the middle, and a rail of switches. The layout
+follows the instrument archetype — a stereo limiter-compressor has looked like this since
+the Fairchild — with our own name on the plate. The window shows the valve the engine is
+running (five photographs, cross-faded by the Tube control) and glows with the level **at
+the valve** — the input after the Input control, so turning Input up visibly drives it —
+and with Power off the filament goes out.
+
+**Two finishes.** *Dark* is what the instrument opens in: the emblem's own palette —
+near-black navy, copper and gold, with the meters backlit from a bulb behind the top of
+each scale. *Bright* is the plate in daylight: brushed aluminium, ink cut into it, ivory
+meters. The moon/sun mark at the top right of the plate switches between them, and the
+choice is remembered on the machine.
 
 The panel is one TypeScript page. The plug-in's editor and the standalone app draw the
 same bytes, so a control that works in one works in the other.
 
+**Gestures.** Drag a knob, or the mouse wheel, to turn it; Shift for a finer step.
+Double-click a knob's value to type one. Double-click the dial to return it to default. The
+pointer stays an arrow over the plate and becomes a text cursor only in a value being typed.
+A right-click offers the top bar's own doors — Patches, Registration, Info and the finish —
+and a text field gets Cut/Copy/Paste/Select all; the web engine's context menu and browser
+accelerators are disabled, so nothing in the instrument says "web page". F4 opens the info
+sheet.
+
+**A held control is the source of truth.** The plate paints the value the host echoes back,
+but not while the pointer is on a knob: an echo is a block behind the hand, and painting it
+mid-drag made knobs spring back on release in some hosts. The echo is taken the moment the
+pointer lifts, and the value is written once more after the gesture. Do not reintroduce
+echo painting during a drag.
+
+**The echo is the write, never a read-back.** A host applies an edit a block after the
+editor makes it — VST3 forwards it and the value returns in the next process block, CLAP
+queues it as an output event — so reading the parameter in the same call answers with the
+value from *before* the write, and the plate would paint the knob back to its default the
+instant it was released. That is what made the plug-in's knobs unusable while the app, which
+writes its own store synchronously, was fine. The shell now reports the value it wrote,
+clamped and snapped by the parameter's own range and step, and the plug-in also sends the
+whole state on `Editor::param_value_changed` / `param_values_changed` (GUI thread only), so
+a host value applied later, a loaded preset or automation arrives as the same echo.
+
+**Patches.** `core/src/presets.rs` holds twenty factory patches; the player's own are one
+JSON file under `%LOCALAPPDATA%\VariableMU\presets\` (or `~/.local/share/...`), shared by
+the plug-in and the app. Selecting a name writes every parameter through the bridge so it
+can be heard; Apply keeps it, Cancel writes back the state from before the sheet opened. A
+patch carries the finish it was made in and never touches the power switch.
+
 ## Status
 
-The engine and the plug-in shell are written and tested on Linux: 32 tests cover the DSP,
-the measurements above, the parameter mapping and the page protocol, and the VST3 and CLAP
-bundles build from this tree. Nothing has been run on Windows or macOS yet — the scripts
-and the workflow are written, not proven.
+The engine, the core and the plug-in shell build and are tested here: **85 tests** cover the
+DSP, the measurements above, the per-valve and per-channel distortion, the patch store, the
+parameter mapping and the page protocol, and the VST3 and CLAP bundles build from this
+tree. The Windows build, installer and packaging have been run end to end from
+`buildwin.ps1`; the macOS and Linux scripts build the plug-ins but have not shipped.
 
 What is not done: Audio Units (it needs macOS, `clap-wrapper` and `auval`), the macOS
 editor (written for WKWebView, never built or run on a Mac), and the Tauri standalone
-(never compiled — it needs GTK, WebKitGTK and ALSA). `docs/PORTING.md` lists what is left, in the
-order it should be done.
+(its audio thread and bridge compile-check on Windows; it has not been run here).
+`docs/PORTING.md` lists what is left, in the order it should be done.
 
 ## Build from source
 
@@ -140,7 +233,7 @@ You need Rust, Node.js and the platform's C++ toolchain (the MSVC Build Tools on
 
 ```sh
 cd ui && npm ci && npm run build && cd ..   # the panel: TypeScript -> plugin/src/ui.html
-cargo test --release                        # 32 tests
+cargo test --release                        # 85 tests
 cargo build --release
 cargo nih-plug bundle variablemu-plugin --release
 ```
@@ -185,7 +278,7 @@ sells a panel that no longer exists. The header's Our Apps menu still comes from
 leaving an empty button in the corner.
 
 The credentials live in `ftp-config.ps1` (git-ignored; `ftp-config.example.ps1` shows the
-shape). Opening the site needs nothing built: with an empty `binaries\`, the download page
+shape). Opening the site needs nothing built: with an empty `binaries\`, the download block
 says no build is published yet, which is the honest thing for it to say.
 
 ## Layout
@@ -217,16 +310,17 @@ product's site</a> are the ones that apply.
 A licence key is an Ed25519 signature over the customer's name, e-mail address, type and
 seats, made by `license_manager/` with a private key that never leaves Nikkoid's machine.
 The application carries only the public key (`core/src/license_pubkey.rs`), so it can
-check a key and never make one. `niklicense newkeys --app variablemu` writes both halves;
-until it has, the placeholder key is all zeros and every key is refused with a message
-that says the build has no key, rather than blaming the customer.
+check a key and never make one. This product's pair is in place
+(`keys/variablemu-private.key`); if the public key is ever the all-zero placeholder again,
+every key is refused with a message that says the build has no key, rather than blaming
+the customer — and the test `the_build_carries_a_real_key` fails before such a build ships.
 
 An unregistered copy works in full. Every ten minutes `core/src/session.rs` lets the panel
 show the reminder, and each shell ramps its output to silence while it is up — the plugin
 in `process`, the app in its cpal callback — because the DSP itself never reads a global.
 The reminder's "Buy a licence" opens the buy page, whose crypto claim (`website/php/
 claim.php`) mints a UID the manager verifies before it issues anything. The panel also
-checks `variablemu.nikkoid.com/version.js` once per session and offers the download page
+checks `variablemu.nikkoid.com/version.js` once per session and offers the download
 when a newer version is published.
 
 Not affiliated with, endorsed by or sponsored by any manufacturer of hardware compressors

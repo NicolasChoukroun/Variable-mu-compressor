@@ -4,13 +4,15 @@
 // truth: it asks for the state, writes one control at a time, and takes back the
 // value the host actually stored.
 
-import { CONTROLS, TOGGLES, clampTo, format, valueOf } from './controls';
+import { CONTROLS, GRID, TOGGLES, clampTo, format, valueOf } from './controls';
 import type { ControlSpec, ToggleSpec } from './controls';
 import {
   askLicense,
   askSession,
   buyLicense,
+  deletePreset,
   hasHost,
+  listPresets,
   markUpdateChecked,
   nag,
   openPage,
@@ -18,11 +20,14 @@ import {
   requestMeter,
   requestResize,
   requestState,
+  savePreset,
   setParam,
   unregisterLicense,
   type MeterState,
   type ParamId,
+  type Devices,
   type ParamState,
+  type Patch,
   type SessionInfo,
 } from './protocol';
 
@@ -41,6 +46,7 @@ let state: ParamState = {
   schp: true,
   output: 0,
   tube: 0,
+  valve: 0,
   power: true,
   tubes: ['6386U', '6BA6', '6BC8', '6K7', '6SK7'],
   recoveries: [200, 400, 600, 4000, 8000],
@@ -49,8 +55,39 @@ let state: ParamState = {
 /** The needle's target and its smoothed position, in dB of reduction. */
 let meter: MeterState = { reduction: [0, 0], input: 0, output: 0 };
 
+/**
+ * Take a meter reading from the shell, if it really is one.
+ *
+ * The needle reads `reduction[channel]` on every tick, so a reading without it would
+ * throw inside the clock and stop the needle — and the valve — for the rest of the
+ * session. One malformed message must not cost the instrument its clock: anything
+ * that is not a pair of numbers and two levels is dropped, and the last good reading
+ * stays on the dials.
+ */
+function acceptMeter(m: unknown): void {
+  const v = m as Partial<MeterState> | null | undefined;
+  if (!v || !Array.isArray(v.reduction) || v.reduction.length < 2) return;
+  meter = {
+    reduction: [Number(v.reduction[0]) || 0, Number(v.reduction[1]) || 0],
+    input: Number(v.input) || 0,
+    output: Number(v.output) || 0,
+  };
+}
+
 /** Every live control, by id, so a single value can be pushed without a rebuild. */
 const views = new Map<ParamId, { spec: ControlSpec | ToggleSpec; paint: (v: number) => void }>();
+
+/**
+ * **The controls whose pointer is down.**
+ *
+ * A host echoes a value back once it has stored it, and an echo can be a block
+ * behind the hand that moved the knob. Painting that echo mid-drag makes the knob
+ * fight the pointer — drag up quickly and the echoes pull it back down, so on
+ * release it sits somewhere the player never chose. While a control is under the
+ * pointer it is the source of truth; the echo is taken the moment the pointer goes
+ * up. This is the whole of the "knobs snap back" fix.
+ */
+const held = new Set<ParamId>();
 
 // ---------------------------------------------------------------------------
 // Geometry
@@ -138,6 +175,41 @@ function svg<K extends keyof SVGElementTagNameMap>(
 interface KnobView {
   root: HTMLElement;
   set(v: number): void;
+}
+
+/**
+ * A typed entry as a control value, or null if it is not one.
+ *
+ * A continuous knob takes a number with or without the unit typed after it
+ * ("3.5 dB", "50 %", "-2"); a stepped one takes the position's own label
+ * ("6BA6", "0.6"). A number typed at a stepped control picks the nearest
+ * position whose label is a number, which is how Recovery is read.
+ */
+function parseEntry(spec: ControlSpec, text: string): number | null {
+  const raw = text.trim();
+  if (!raw) return null;
+  if (spec.kind === 'stepped' && spec.steps) {
+    const lower = raw.toLowerCase();
+    const exact = spec.steps.findIndex((s) => s.toLowerCase() === lower);
+    if (exact >= 0) return exact;
+    const labels = spec.steps.map((s) => Number(s.replace(',', '.')));
+    if (labels.some((n) => !Number.isFinite(n))) return null;
+    const n = Number(raw.replace(',', '.'));
+    if (!Number.isFinite(n)) return null;
+    let best = 0;
+    let bestLabel = labels[0] ?? n;
+    labels.forEach((label, i) => {
+      if (Math.abs(label - n) < Math.abs(bestLabel - n)) {
+        best = i;
+        bestLabel = label;
+      }
+    });
+    return best;
+  }
+  const digits = raw.replace(',', '.').replace(/[^0-9+\-.]/g, '');
+  if (!digits) return null;
+  const n = Number(digits);
+  return Number.isFinite(n) ? n : null;
 }
 
 function buildKnob(spec: ControlSpec, onSet: (v: number) => void): KnobView {
@@ -235,6 +307,7 @@ function buildKnob(spec: ControlSpec, onSet: (v: number) => void): KnobView {
 
   const readout = document.createElement('div');
   readout.className = 'readout';
+  readout.title = 'Double-click to type a value';
   root.append(readout);
 
   let current = state[spec.id] as number;
@@ -254,7 +327,10 @@ function buildKnob(spec: ControlSpec, onSet: (v: number) => void): KnobView {
 
   // --- interaction -------------------------------------------------------
 
-  const step = spec.kind === 'stepped' ? 1 : spec.id === 'thresh' ? 0.5 : spec.id === 'attack' ? 0.5 : 0.1;
+  // The step each knob writes at, matching the host parameter's own: a stepped
+  // control has no step of its own, and a dB knob moves in tenths.
+  const coarse = spec.id === 'thresh' || spec.id === 'attack' || spec.id === 'valve';
+  const step = spec.kind === 'stepped' ? 1 : coarse ? 0.5 : 0.1;
 
   function commit(v: number) {
     const snapped = spec.kind === 'stepped' ? Math.round(v) : Math.round(v / step) * step;
@@ -269,37 +345,67 @@ function buildKnob(spec: ControlSpec, onSet: (v: number) => void): KnobView {
   let startY = 0;
   let startValue = 0;
   let pointerId: number | null = null;
+  /** How far the pointer has travelled since it went down, in pixels. */
+  let travelled = 0;
 
   root.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     dragging = true;
     startY = e.clientY;
     startValue = current;
+    travelled = 0;
     pointerId = e.pointerId;
-    root.setPointerCapture(e.pointerId);
+    held.add(spec.id);
+    try {
+      root.setPointerCapture(e.pointerId);
+    } catch {
+      // A host that has already taken the pointer for its own drag: the knob still
+      // follows the moves it does see, and the release below still ends it.
+    }
     root.classList.add('dragging');
     e.preventDefault();
   });
 
   root.addEventListener('pointermove', (e) => {
     if (!dragging || e.pointerId !== pointerId) return;
+    // A move with no button down is a pointer that was released where we could not
+    // see it — a host's own window taking the mouse, a lost capture. End the drag
+    // rather than follow a pointer nobody is holding.
+    if (e.buttons === 0) {
+      endDrag(e);
+      return;
+    }
     // Vertical drag: 200 px of travel covers the whole range, so a knob can be
     // set precisely without a modifier. Shift makes it ten times finer.
     const scale = e.shiftKey ? 0.1 : 1;
     const span = spec.max - spec.min;
     const delta = ((startY - e.clientY) / 200) * span * scale;
+    travelled = Math.max(travelled, Math.abs(startY - e.clientY));
     commit(startValue + delta);
   });
 
   function endDrag(e: PointerEvent) {
-    if (!dragging || e.pointerId !== pointerId) return;
+    if (!dragging) return;
     dragging = false;
     pointerId = null;
     root.classList.remove('dragging');
-    if (root.hasPointerCapture(e.pointerId)) root.releasePointerCapture(e.pointerId);
+    held.delete(spec.id);
+    // An engine without pointer capture at all, or one that already lost it: the
+    // release below must still happen, so this is guarded rather than assumed.
+    try {
+      if (root.hasPointerCapture?.(e.pointerId)) root.releasePointerCapture(e.pointerId);
+    } catch {
+      // Nothing to release.
+    }
+    // **One last write, after the pointer is up.** Some hosts take a parameter's
+    // value from the end of the gesture; with the drag over, this is the value the
+    // hand left on the knob, and it is written once more so the host's idea and the
+    // plate's agree. A click that never moved writes nothing.
+    if (travelled > 0) onSet(current);
   }
   root.addEventListener('pointerup', endDrag);
   root.addEventListener('pointercancel', endDrag);
+  root.addEventListener('lostpointercapture', endDrag);
 
   root.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -307,7 +413,83 @@ function buildKnob(spec: ControlSpec, onSet: (v: number) => void): KnobView {
     commit(current + dir * step * (e.shiftKey ? 0.25 : 1));
   }, { passive: false });
 
-  root.addEventListener('dblclick', () => commit(spec.reset));
+  // Double-click resets — but only a double click that did not drag. A quick throw
+  // of the knob and a second click is otherwise read as "reset me", which is how a
+  // knob ends up back at its default the instant a host takes the mouse.
+  root.addEventListener('dblclick', () => {
+    if (travelled < 4) commit(spec.reset);
+  });
+
+  // --- typing a value -----------------------------------------------------
+  //
+  // Double-click the readout and the field becomes an input holding the value
+  // without its unit: Enter (or leaving the field) commits, Escape puts it back.
+  // The dial itself keeps its double-click reset, so the two gestures do not
+  // collide: the readout swallows the event before the knob sees it.
+  let editing = false;
+
+  function entryText(): string {
+    if (spec.kind === 'stepped' && spec.steps) {
+      return spec.steps[Math.round(current)] ?? '';
+    }
+    return current.toFixed(spec.decimals);
+  }
+
+  function startEdit(): void {
+    if (editing) return;
+    editing = true;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'readout-edit';
+    input.inputMode = 'decimal';
+    input.spellcheck = false;
+    input.autocomplete = 'off';
+    input.value = entryText();
+    input.setAttribute('aria-label', `${spec.label} value`);
+    // `offsetWidth` is in layout pixels, so the field keeps the pill's width even
+    // when the plate is scaled to fit the window.
+    input.style.width = `${readout.offsetWidth}px`;
+    readout.classList.add('editing');
+    readout.textContent = '';
+    readout.append(input);
+    input.focus();
+    input.select();
+
+    const finish = (accept: boolean, refocus: boolean) => {
+      if (!editing) return;
+      editing = false;
+      readout.classList.remove('editing');
+      const typed = accept ? parseEntry(spec, input.value) : null;
+      input.remove();
+      if (typed !== null) commit(typed);
+      paint(current);
+      // A field left by clicking elsewhere does not take the focus back: the click
+      // was aimed at something else.
+      if (refocus) root.focus();
+    };
+
+    input.addEventListener('keydown', (ev) => {
+      // The panel's own Escape/F4 handler must not run while a value is typed.
+      ev.stopPropagation();
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        finish(true, true);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        finish(false, true);
+      }
+    });
+    input.addEventListener('blur', () => finish(true, false));
+    input.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    input.addEventListener('dblclick', (ev) => ev.stopPropagation());
+  }
+
+  readout.addEventListener('pointerdown', (e) => e.stopPropagation());
+  readout.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    startEdit();
+  });
 
   root.addEventListener('keydown', (e) => {
     const big = e.shiftKey ? 10 : 1;
@@ -481,7 +663,70 @@ function buildMeter(channel: 0 | 1): MeterView {
     grad.append(svg('stop', { offset, 'stop-color': color }));
   }
   defs.append(grad);
+
+  // **The lamp, for the dark plate only.**
+  //
+  // A backlit VU of this age is lit by one or two small bulbs along the *top edge
+  // inside* the window, so the light does not fall from the middle: it starts as a
+  // hot amber line just under the frame, runs warm across the top of the face, and
+  // drops away quickly. The scale's own printing has to stay black and legible —
+  // the light is a band at the top, not a wash over the paper. The bright plate is a
+  // meter in daylight and is left exactly as it is; the whole group is hidden unless
+  // the dark finish is in use (`.meter-light` in the CSS).
+  const lamp = svg('linearGradient', { id: `lamp-${letter}`, x1: '0', y1: '0', x2: '0', y2: '1' });
+  for (const [offset, color] of [
+    ['0', 'rgba(255, 186, 82, 0.80)'], // the bulbs themselves, at the frame
+    ['0.05', 'rgba(255, 200, 108, 0.58)'],
+    ['0.13', 'rgba(255, 214, 146, 0.26)'],
+    ['0.26', 'rgba(255, 216, 160, 0.08)'],
+    ['0.45', 'rgba(255, 214, 160, 0.02)'],
+    ['1', 'rgba(255, 210, 150, 0)'],
+  ] as const) {
+    lamp.append(svg('stop', { offset, 'stop-color': color }));
+  }
+
+  // The two bulbs, where a meter of this kind has them: a little in from each corner
+  // of the top edge, with the hot centre and a halo that reaches the scale.
+  const bulb = svg('radialGradient', { id: `bulb-${letter}` });
+  for (const [offset, color] of [
+    ['0', 'rgba(255, 246, 214, 0.90)'],
+    ['0.22', 'rgba(255, 206, 112, 0.42)'],
+    ['0.58', 'rgba(255, 186, 84, 0.10)'],
+    ['1', 'rgba(255, 180, 80, 0)'],
+  ] as const) {
+    bulb.append(svg('stop', { offset, 'stop-color': color }));
+  }
+
+  // The corners and the bottom keep a warm shadow: the light is behind the paper, so
+  // the edges of the window are where it dies.
+  const vignette = svg('radialGradient', { id: `vig-${letter}`, cx: '0.5', cy: '0.06', r: '1.02' });
+  for (const [offset, color] of [
+    ['0', 'rgba(74, 46, 10, 0)'],
+    ['0.55', 'rgba(70, 42, 8, 0.05)'],
+    ['0.85', 'rgba(58, 32, 4, 0.14)'],
+    ['1', 'rgba(44, 24, 2, 0.30)'],
+  ] as const) {
+    vignette.append(svg('stop', { offset, 'stop-color': color }));
+  }
+  defs.append(lamp, bulb, vignette);
   el.insertBefore(defs, el.firstChild);
+
+  // The light sits over the printed scale and under the needle, in the order it
+  // really falls.
+  const light = svg('g', { class: 'meter-light' });
+  light.append(
+    // The window's lip: a lit meter sits behind a dark aperture, and that shadow at
+    // the edge is half of what makes the paper look lit from inside.
+    svg('rect', { x: 4, y: 4, width: W - 8, height: H - 8, rx: 6, class: 'meter-lip' }),
+    svg('rect', { x: 0, y: 0, width: W, height: H, rx: 8, fill: `url(#lamp-${letter})` }),
+    svg('rect', { x: 0, y: 0, width: W, height: H, rx: 8, fill: `url(#vig-${letter})` }),
+    svg('ellipse', { cx: cx - 74, cy: 10, rx: 66, ry: 26, fill: `url(#bulb-${letter})` }),
+    svg('ellipse', { cx: cx + 74, cy: 10, rx: 66, ry: 26, fill: `url(#bulb-${letter})` }),
+    // A soft glare off the glass just under the frame, which every lit meter has.
+    svg('rect', { x: 10, y: 9, width: W - 20, height: 7, rx: 4, class: 'meter-glare' }),
+  );
+  el.insertBefore(light, needle);
+
   el.append(svg('rect', { x: 0, y: 0, width: W, height: H * 0.55, rx: 10, class: 'meter-glass' }));
 
   root.append(el);
@@ -528,6 +773,99 @@ function buildMeter(channel: 0 | 1): MeterView {
 }
 
 // ---------------------------------------------------------------------------
+// The valve window
+// ---------------------------------------------------------------------------
+
+interface ValveView {
+  /** Show the valve at this position of the selector. */
+  set(tube: number): void;
+  /** Feed it the input level, 0…1, and let it glow. */
+  glow(level: number, dt: number): void;
+}
+
+/**
+ * **The valve, in the middle of the plate.**
+ *
+ * Five photographs, one per valve, stacked and cross-faded as the Tube control
+ * moves: what is behind the glass is the valve the engine is actually running. The
+ * window is lit by two things — the filament, which never goes out while the unit is
+ * powered, and the signal, which makes it bloom. That is not decoration: an
+ * instrument that shows nothing while it works reads as a picture of an instrument.
+ */
+function buildValve(): ValveView | null {
+  const slotEl = el<HTMLElement>('valve-slot');
+  const found = el<HTMLElement>('valve-window');
+  if (!slotEl || !found) return null;
+  const slot: HTMLElement = slotEl;
+  const win: HTMLElement = found;
+
+  const layers = Array.from(win.querySelectorAll<HTMLElement>('.valve-photo'));
+  const name = el('valve-name');
+
+  // The signal's level, smoothed: a needle's worth of lag, so a transient glows
+  // and falls back rather than strobing.
+  let level = 0;
+  let shown = -1;
+
+  function set(tube: number) {
+    const i = Math.max(0, Math.min(layers.length - 1, Math.round(tube)));
+    if (i === shown) return;
+    shown = i;
+    layers.forEach((l, n) => l.classList.toggle('on', n === i));
+    const label = state.tubes[i] ?? '';
+    if (name) name.textContent = label;
+    // The meter plates carry the fitted valve too, and they are drawn before the
+    // state arrives, so they are refreshed here rather than at build time.
+    document
+      .querySelectorAll<SVGTextElement>('.meter-fitted')
+      .forEach((fitted) => (fitted.textContent = label));
+  }
+
+  /** The last level written to the page, so a still needle does not repaint. */
+  let written = -1;
+
+  /** How far a full-scale signal is from the meter's own RMS figure. A sine at full
+   *  scale has an RMS of 0.707; a loud master sits near 0.3–0.5. This lifts a real mix
+   *  into the top of the range while keeping silence at exactly zero. */
+  const LEVEL_GAIN = 2.2;
+
+  function glow(input: number, dt: number) {
+    // **Proportional to the input, and nothing else.** No dB curve, no floor, no idle
+    // value: silence is dark, and the light rises in step with the signal. The only
+    // shaping is the smoothing below, which is a physical lamp's own inertia rather
+    // than a curve — rise and fall at the same rate, so a transient is a flash and a
+    // sustained passage is a steady glow.
+    const target = Math.max(0, Math.min(1, input * LEVEL_GAIN));
+    const k = 1 - Math.exp(-dt / 0.12);
+    level += (target - level) * k;
+    // **Silence is exactly zero.** An exponential decay only approaches the target, so
+    // a valve that should be dark would settle at a hundredth of a level and keep a
+    // faint glow for ever. Once it is within a rounding error of nothing, it is nothing.
+    if (target === 0 && level < 0.006) level = 0;
+    // The glow is a `filter` on a photograph, which is not free: writing it every
+    // frame would repaint the window sixty times a second for a change nobody can
+    // see. A thousandth of the scale is well below that, and the needle poll is 30 Hz.
+    const settled = Math.abs(level - written) < 0.004;
+    if (settled) return;
+    written = level;
+    // **On the slot, not the window.** The slot owns the halo cast on the plate and the
+    // window owns the glass; one variable on their common parent drives both, so the
+    // light inside the valve and the light it throws can never disagree.
+    slot.style.setProperty('--level', level.toFixed(3));
+  }
+
+  set(state.tube);
+  return { set, glow };
+}
+
+let valveView: ValveView | null = null;
+
+/** Repaint the valve window from the state, whoever moved the selector. */
+function paintValve(): void {
+  valveView?.set(state.tube);
+}
+
+// ---------------------------------------------------------------------------
 // Build the page
 // ---------------------------------------------------------------------------
 
@@ -545,9 +883,20 @@ function build(): { meters: MeterView[] } {
       spec.steps = state.recoveries.map((ms) => `${ms / 1000}`);
     }
     const view = buildKnob(spec, (v) => setParam(spec.id, v));
+    // The bank is a three-by-three grid with the valve window in the middle; each
+    // control is placed by name so the table above reads in signal order and the
+    // plate reads in the order a hand reaches for it.
+    const at = GRID[spec.id];
+    if (at) {
+      view.root.style.gridColumn = String(at[0]);
+      view.root.style.gridRow = String(at[1]);
+    }
     bank.append(view.root);
     views.set(spec.id, { spec, paint: view.set });
   }
+
+  // The valve, behind its window, in the middle of the bank.
+  valveView = buildValve();
 
   for (const spec of TOGGLES) {
     const view = buildToggle(spec, (v) => setParam(spec.id, v));
@@ -576,11 +925,18 @@ function build(): { meters: MeterView[] } {
     legend.className = 'power-legend';
     legend.textContent = 'Power';
     railLeft.append(power, legend);
+    // **The lamp is the Power parameter, and nothing else.** It does not light
+    // itself: it asks the host to switch the unit on or off, and the echo paints it.
+    // One state, one path — which is the only way the plate and the audio can never
+    // disagree about whether the unit is on. With no host to answer, a page of its
+    // own still lights it (the site's live panel).
     const toggle = () => {
-      const on = !power.classList.contains('on');
-      power.classList.toggle('on', on);
-      power.setAttribute('aria-pressed', String(on));
-      setParam('power', on ? 1 : 0);
+      const next = !state.power;
+      setParam('power', next ? 1 : 0);
+      if (!hasHost) {
+        state.power = next;
+        paintPower();
+      }
     };
     power.addEventListener('click', toggle);
     power.addEventListener('keydown', (e) => {
@@ -646,19 +1002,30 @@ function applyValue(id: ParamId, value: number) {
     case 'link':
       state.link = value;
       break;
+    case 'valve':
+      state.valve = value;
+      break;
   }
-  views.get(id)?.paint(value);
-  document.body.classList.toggle('powered', state.power);
-  const power = document.querySelector<HTMLElement>('.power');
-  power?.classList.toggle('on', state.power);
-  power?.setAttribute('aria-pressed', String(state.power));
+  // **Not while the pointer holds it.** The echo says what the host stored a moment
+  // ago; the hand says what the player wants. Painting the echo mid-drag is what made
+  // a knob jump back under the pointer.
+  if (!held.has(id)) views.get(id)?.paint(value);
+  if (id === 'tube') paintValve();
+  paintPower();
 }
 
 function paintAll() {
   for (const [id, view] of views) {
+    if (held.has(id)) continue;
     const v = valueOf(state, id);
     view.paint(v);
   }
+  paintValve();
+  paintPower();
+}
+
+/** The pilot lamp, from the one fact that decides it. */
+function paintPower(): void {
   document.body.classList.toggle('powered', state.power);
   const power = document.querySelector<HTMLElement>('.power');
   power?.classList.toggle('on', state.power);
@@ -670,8 +1037,10 @@ function paintAll() {
 // ---------------------------------------------------------------------------
 
 const SITE = 'https://variablemu.nikkoid.com';
-const DOWNLOADS_URL = `${SITE}/downloads.html`;
+// The download block is a section of the site's front page, not a page of its own.
+const DOWNLOADS_URL = `${SITE}/#downloads`;
 const TERMS_URL = `${SITE}/terms.html`;
+const CHANGELOG_URL = `${SITE}/changelog.html`;
 const VERSION_URL = `${SITE}/version.js`;
 
 /** The running version, from the host. */
@@ -780,7 +1149,7 @@ function hideNag(): void {
 }
 
 /** Paint the registration mark and the registration box from one fact. */
-function renderLicence(who: string | null): void {
+function renderLicence(who: string | null, devices: Devices | null = null): void {
   licensed = !!who;
   const chip = el('lic-chip');
   if (chip) {
@@ -795,8 +1164,12 @@ function renderLicence(who: string | null): void {
   }
   const note = el('reg-note');
   if (note) {
+    // Registered copies also say how many of the licence's computers are in use
+    // (three per seat). The numbers are the ones the server gave at registration,
+    // so they are shown offline too.
+    const devices_line = devices ? ` ${devices.used} of ${devices.total} computers used, ${devices.left} left.` : '';
     note.textContent = who
-      ? 'This copy is registered. The form below registers a different key on this machine.'
+      ? `This copy is registered.${devices_line} The form below registers a different key on this machine.`
       : 'The licence key is the one e-mailed after the purchase. Name and e-mail must be typed exactly as they were given at the order.';
   }
   const remove = el<HTMLButtonElement>('reg-remove');
@@ -812,6 +1185,323 @@ function renderLicence(who: string | null): void {
 function showRegister(): void {
   el('register')?.classList.add('open');
   el<HTMLInputElement>('reg-name')?.focus();
+}
+
+// ---------------------------------------------------------------------------
+// The finish
+// ---------------------------------------------------------------------------
+
+type Finish = 'bright' | 'dark';
+
+/** The finish in use. The `<head>` of the page has already applied the saved one, so
+ *  this only has to read back what it decided. */
+function currentFinish(): Finish {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'bright';
+}
+
+function setFinish(finish: Finish, remember = true): void {
+  document.documentElement.dataset.theme = finish;
+  const btn = el<HTMLButtonElement>('theme-btn');
+  if (btn) btn.setAttribute('aria-pressed', String(finish === 'dark'));
+  if (!remember) return;
+  try {
+    localStorage.setItem('vmu.finish', finish);
+  } catch {
+    // A webview with storage disabled simply forgets the choice between sessions.
+  }
+}
+
+/**
+ * A finish the page around us asked for.
+ *
+ * The site embeds this page in its hero and wants the plate to wear the same finish as
+ * the page: dark site, dark instrument. That is the parent's request, not the user's
+ * choice, so it is applied without being saved — the saved finish and the machine's own
+ * setting never move.
+ *
+ * Two messages arrive from the parent, and they are different things:
+ *   `vmuTheme`   — what the page is wearing. Applied on load and whenever the reader
+ *                  switches the page, so the instrument always matches the room.
+ *   `vmuFinish`  — a *hover*: show the other finish for as long as the pointer is on
+ *                  the plate, then put the page's own back.
+ */
+let pageFinish: Finish | null = null;
+let hoveringOther = false;
+
+function watchParent(): void {
+  window.addEventListener('message', (e: MessageEvent) => {
+    // Only the page that embeds us — the parent window itself. The origin is not
+    // checked: a page opened from disk has no usable origin at all, and the only
+    // things these messages can do are choose a finish, so the sender's identity buys
+    // nothing here beyond being the frame's parent.
+    if (e.source !== window.parent) return;
+    const msg = e.data as { vmuTheme?: string; vmuFinish?: string } | null;
+    if (!msg || typeof msg !== 'object') return;
+
+    if (msg.vmuTheme === 'bright' || msg.vmuTheme === 'dark') {
+      pageFinish = msg.vmuTheme;
+      // A hover in progress wins until the pointer leaves; otherwise follow the page.
+      if (!hoveringOther) setFinish(pageFinish, false);
+    }
+
+    if (msg.vmuFinish === 'show') {
+      hoveringOther = true;
+      const base = pageFinish ?? currentFinish();
+      setFinish(base === 'dark' ? 'bright' : 'dark', false);
+    } else if (msg.vmuFinish === 'restore') {
+      hoveringOther = false;
+      setFinish(pageFinish ?? currentFinish(), false);
+    }
+  });
+}
+
+/** The maker's sheet: what this is, who made it, the version, the socials. */
+function showInfo(): void {
+  const v = el('info-ver');
+  // The host announces the version with the session; until then the mark keeps
+  // the one it was built with.
+  if (v && appVersion) v.textContent = `v${appVersion}`;
+  el('info')?.classList.add('open');
+}
+
+// ---------------------------------------------------------------------------
+// The right-click menu
+// ---------------------------------------------------------------------------
+//
+// **There is no web page here.** A browser's own menu — Back, Reload, Save as,
+// Inspect — names the technology this is built on and offers things this instrument
+// does not do, so it never appears: not on the plate, not in a dialog, not in a
+// field. The plate's menu is the top bar's doors, in the same order; a text field
+// gets a field menu instead, because pasting a licence key is the whole point there.
+
+/** Place a menu where the pointer is, kept inside the window. */
+function openMenuAt(menu: HTMLElement | null, x: number, y: number): void {
+  if (!menu) return;
+  closeMenus();
+  menu.hidden = false;
+  // Measure after showing, so the menu can be kept inside the window.
+  const box = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - box.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - box.height - 4))}px`;
+  menu.querySelector<HTMLElement>('.ctx-item:not([hidden])')?.focus();
+}
+
+function closeMenus(): void {
+  for (const id of ['ctx', 'ctx-edit']) {
+    const menu = el(id);
+    if (menu) menu.hidden = true;
+  }
+}
+
+/** The field the menu was opened on: what cut, copy and paste act on. */
+let menuField: HTMLInputElement | HTMLTextAreaElement | null = null;
+
+function openFieldMenu(x: number, y: number, field: HTMLInputElement | HTMLTextAreaElement): void {
+  menuField = field;
+  const has = field.value.length > 0 && field.selectionStart !== field.selectionEnd;
+  const cut = el<HTMLButtonElement>('ctx-cut');
+  const copy = el<HTMLButtonElement>('ctx-copy');
+  if (cut) cut.hidden = !has;
+  if (copy) copy.hidden = !has;
+  openMenuAt(el('ctx-edit'), x, y);
+}
+
+/**
+ * The plate's menu, with the top bar's doors.
+ *
+ * A page with no host has no registration and no patch list to open, so those items
+ * are absent rather than dead — the same rule the top bar follows.
+ */
+function openPlateMenu(x: number, y: number): void {
+  const patches = el<HTMLButtonElement>('ctx-patches');
+  if (patches) patches.hidden = !hasHost;
+  const register = el<HTMLButtonElement>('ctx-register');
+  if (register) register.hidden = !hasHost;
+  const info = el<HTMLButtonElement>('ctx-info');
+  if (info) info.hidden = !hasHost;
+  const sep = el('ctx-sep');
+  if (sep) sep.hidden = !hasHost;
+  const finish = el<HTMLButtonElement>('ctx-finish');
+  if (finish) finish.textContent = currentFinish() === 'dark' ? 'Bright finish' : 'Dark finish';
+  openMenuAt(el('ctx'), x, y);
+}
+
+// ---------------------------------------------------------------------------
+// The patch browser
+// ---------------------------------------------------------------------------
+
+/** Every control a patch sets, in the order it is written. */
+const PATCH_IDS: ParamId[] = [
+  'input',
+  'thresh',
+  'output',
+  'attack',
+  'recovery',
+  'limit',
+  'link',
+  'schp',
+  'tube',
+  'valve',
+  'power',
+];
+
+/** The list the host last sent. */
+let patches: Patch[] = [];
+
+/**
+ * **What the panel looked like before the browser opened.**
+ *
+ * Preview is a real change — it is written to the host so it can be *heard* — so
+ * Cancel has to be able to put back exactly what was there, including the finish
+ * and including a control the patch does not carry. That is this snapshot.
+ */
+let patchBase: { values: [ParamId, number][]; finish: Finish } | null = null;
+/** The patch being auditioned, or null. */
+let patchSelected: string | null = null;
+
+function patchValue(patch: Patch, id: ParamId): number | null {
+  const raw = patch.params[id];
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'boolean') return raw ? 1 : 0;
+  return null;
+}
+
+function snapshotPanel() {
+  const values: [ParamId, number][] = [];
+  for (const id of PATCH_IDS) values.push([id, valueOf(state, id)]);
+  patchBase = { values, finish: currentFinish() };
+}
+
+/** Write a snapshot back to the host, one control at a time, as a hand would. */
+function restorePanel(base: { values: [ParamId, number][]; finish: Finish }): void {
+  for (const [id, v] of base.values) setParam(id, v);
+  setFinish(base.finish, false);
+}
+
+function showPatches(): void {
+  if (!hasHost) return;
+  // One sheet at a time: the reminder mutes the sound it is meant to be auditioning.
+  if (isOpen(el('nag')) || isOpen(el('update')) || isOpen(el('register'))) return;
+  snapshotPanel();
+  patchSelected = null;
+  el('patches')?.classList.add('open');
+  const now = el('pat-now');
+  if (now) now.textContent = 'No patch selected';
+  const st = el('pat-state');
+  if (st) st.textContent = '';
+  const apply = el<HTMLButtonElement>('pat-apply');
+  if (apply) apply.disabled = true;
+  const del = el<HTMLButtonElement>('pat-delete');
+  if (del) del.hidden = true;
+  paintPatchRows();
+  listPresets();
+}
+
+/** Preview one patch: write it, and remember that it is only a preview. */
+function previewPatch(patch: Patch): void {
+  if (!patchBase) return;
+  for (const id of PATCH_IDS) {
+    // **A patch sets the sound, not the switch.** The power switch belongs to the
+    // room, not to a setting: a patch that switched the unit off would look like a
+    // broken plug-in. It is still snapshotted, so Cancel puts it back.
+    if (id === 'power') continue;
+    const v = patchValue(patch, id);
+    if (v !== null) setParam(id, v);
+  }
+  // A patch carries the finish it was made in. Previewing does not save it: that is
+  // Apply's business, and Cancel must be able to put the plate back.
+  setFinish(patch.finish === 'dark' ? 'dark' : 'bright', false);
+  patchSelected = patch.name;
+  paintPatchRows();
+  const now = el('pat-now');
+  if (now) now.textContent = patch.name;
+  const st = el('pat-state');
+  if (st) st.textContent = 'Playing this patch — Apply keeps it, Cancel puts everything back.';
+  const apply = el<HTMLButtonElement>('pat-apply');
+  if (apply) apply.disabled = false;
+  const del = el<HTMLButtonElement>('pat-delete');
+  if (del) {
+    del.hidden = patch.factory;
+    del.textContent = 'Delete this patch';
+  }
+}
+
+function applyPatch(): void {
+  if (!patchSelected) return;
+  // The finish becomes the saved one, exactly as pressing the top bar's mark would.
+  setFinish(currentFinish(), true);
+  const name = patchSelected;
+  patchBase = null;
+  patchSelected = null;
+  closeModal(el('patches'));
+  flash(`${name} applied.`);
+}
+
+function cancelPatches(): void {
+  if (patchBase) restorePanel(patchBase);
+  patchBase = null;
+  patchSelected = null;
+  closeModal(el('patches'));
+}
+
+function paintPatchRows(): void {
+  const factory = el<HTMLOListElement>('pat-factory');
+  const user = el<HTMLOListElement>('pat-user');
+  if (!factory || !user) return;
+  factory.textContent = '';
+  user.textContent = '';
+
+  for (const patch of patches) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pat-row';
+    btn.textContent = patch.name;
+    btn.classList.toggle('sel', patch.name === patchSelected);
+    btn.setAttribute('aria-pressed', String(patch.name === patchSelected));
+    btn.addEventListener('click', () => previewPatch(patch));
+    li.append(btn);
+    (patch.factory ? factory : user).append(li);
+  }
+  const empty = el('pat-empty');
+  if (empty) empty.hidden = patches.some((p) => !p.factory);
+}
+
+function saveCurrentPatch(): void {
+  const field = el<HTMLInputElement>('pat-name');
+  const name = field?.value.trim() ?? '';
+  if (!name) {
+    flash('Give the patch a name.');
+    field?.focus();
+    return;
+  }
+  savePreset(name, currentFinish());
+  if (field) field.value = '';
+}
+
+function deleteCurrentPatch(): void {
+  const btn = el<HTMLButtonElement>('pat-delete');
+  if (!btn || !patchSelected) return;
+  // Two presses: a patch is the player's work, and one stray click must not take it.
+  if (btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    btn.textContent = 'Press again to delete';
+    window.setTimeout(() => {
+      btn.dataset.armed = '';
+      btn.textContent = 'Delete this patch';
+    }, 4000);
+    return;
+  }
+  deletePreset(patchSelected);
+  btn.dataset.armed = '';
+  btn.textContent = 'Delete this patch';
+  patchSelected = null;
+  const apply = el<HTMLButtonElement>('pat-apply');
+  if (apply) apply.disabled = true;
+  const now = el('pat-now');
+  if (now) now.textContent = 'No patch selected';
+  const st = el('pat-state');
+  if (st) st.textContent = '';
 }
 
 function submitRegistration(): void {
@@ -861,8 +1551,20 @@ function bindSessionUi(): void {
   el('reg-buy')?.addEventListener('click', () => buyLicense());
   el('reg-remove')?.addEventListener('click', () => unregisterLicense());
   el('reg-close')?.addEventListener('click', () => closeModal(el('register')));
+  el('reg-x')?.addEventListener('click', () => closeModal(el('register')));
   el('reg-terms')?.addEventListener('click', () => openPage(TERMS_URL));
   el('reg-site')?.addEventListener('click', () => openPage(SITE));
+  el('info-btn')?.addEventListener('click', showInfo);
+  el('info-x')?.addEventListener('click', () => closeModal(el('info')));
+  el('info-register')?.addEventListener('click', () => {
+    closeModal(el('info'));
+    askLicense();
+    showRegister();
+  });
+  el('info-buy')?.addEventListener('click', () => buyLicense());
+  el('info-site')?.addEventListener('click', () => openPage(SITE));
+  el('info-terms')?.addEventListener('click', () => openPage(TERMS_URL));
+  el('info-changelog')?.addEventListener('click', () => openPage(CHANGELOG_URL));
 
   // A key pasted into the textarea: Enter does not submit, because a key has no
   // Enter in it and the field is multi-line on purpose.
@@ -873,12 +1575,169 @@ function bindSessionUi(): void {
     }
   });
 
-  // Escape closes the registration box only: the reminder and the update notice
-  // are answered with their own buttons.
+  el('ctx-patches')?.addEventListener('click', () => {
+    closeMenus();
+    showPatches();
+  });
+  el('ctx-register')?.addEventListener('click', () => {
+    closeMenus();
+    askLicense();
+    showRegister();
+  });
+  el('ctx-info')?.addEventListener('click', () => {
+    closeMenus();
+    showInfo();
+  });
+  el('ctx-finish')?.addEventListener('click', () => {
+    closeMenus();
+    setFinish(currentFinish() === 'dark' ? 'bright' : 'dark');
+  });
+
+  // ---- the field menu ---------------------------------------------------
+  el('ctx-cut')?.addEventListener('click', () => {
+    closeMenus();
+    menuField?.focus();
+    document.execCommand('cut');
+  });
+  el('ctx-copy')?.addEventListener('click', () => {
+    closeMenus();
+    menuField?.focus();
+    document.execCommand('copy');
+  });
+  el('ctx-paste')?.addEventListener('click', () => {
+    const field = menuField;
+    closeMenus();
+    if (!field) return;
+    field.focus();
+    // The clipboard API first, because `execCommand('paste')` is refused to page
+    // content by every modern engine. When neither is allowed — a webview with the
+    // clipboard walled off — say so, rather than doing nothing.
+    const insert = (text: string) => {
+      const start = field.selectionStart ?? field.value.length;
+      const end = field.selectionEnd ?? start;
+      field.setRangeText(text, start, end, 'end');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const clip = navigator.clipboard as Clipboard | undefined;
+    if (clip && clip.readText) {
+      clip.readText().then(insert, () => fallback());
+    } else {
+      fallback();
+    }
+    function fallback() {
+      flash('Press Ctrl+V to paste into this field.');
+    }
+  });
+  el('ctx-selectall')?.addEventListener('click', () => {
+    closeMenus();
+    menuField?.focus();
+    menuField?.select();
+  });
+
+  // ---- one handler for every right-click --------------------------------
+  //
+  // Capture, so nothing on the page can swallow it first, and `preventDefault`
+  // unconditionally: the browser's own menu — the one that says "this is a web
+  // page" — is not shown anywhere, in a field or out of one.
+  document.addEventListener(
+    'contextmenu',
+    (e) => {
+      e.preventDefault();
+      const target = e.target as HTMLElement | null;
+      // A text field keeps its own menu **wherever it is** — the licence key is
+      // typed into a field inside the registration sheet, and pasting there is the
+      // whole reason the field menu exists.
+      const field = target?.closest('input, textarea') as
+        | HTMLInputElement
+        | HTMLTextAreaElement
+        | null;
+      if (field) {
+        openFieldMenu(e.clientX, e.clientY, field);
+        return;
+      }
+      // The plate's menu belongs to the plate: over a sheet, no menu at all. A sheet
+      // is answered with its own buttons.
+      if (target && target.closest('.modal')) {
+        closeMenus();
+        return;
+      }
+      openPlateMenu(e.clientX, e.clientY);
+    },
+    { capture: true },
+  );
+
+  // A press anywhere else closes a menu before it does anything else.
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      for (const id of ['ctx', 'ctx-edit']) {
+        const menu = el(id);
+        if (menu && !menu.hidden && !menu.contains(e.target as Node)) closeMenus();
+      }
+    },
+    true,
+  );
+  window.addEventListener('resize', closeMenus);
+  window.addEventListener('blur', closeMenus);
+  for (const menu of [el('ctx'), el('ctx-edit')]) {
+    menu?.addEventListener('keydown', (e) => {
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('.ctx-item:not([hidden])'));
+      const i = items.indexOf(document.activeElement as HTMLButtonElement);
+      if ((e as KeyboardEvent).key === 'ArrowDown') {
+        e.preventDefault();
+        items[(i + 1) % items.length]?.focus();
+      } else if ((e as KeyboardEvent).key === 'ArrowUp') {
+        e.preventDefault();
+        items[(i - 1 + items.length) % items.length]?.focus();
+      }
+    });
+  }
+
+  // ---- the patch browser ------------------------------------------------
+  el('patches-btn')?.addEventListener('click', showPatches);
+  el('pat-x')?.addEventListener('click', cancelPatches);
+  el('pat-cancel')?.addEventListener('click', cancelPatches);
+  el('pat-apply')?.addEventListener('click', applyPatch);
+  el('pat-save')?.addEventListener('click', saveCurrentPatch);
+  el('pat-delete')?.addEventListener('click', deleteCurrentPatch);
+  el('pat-name')?.addEventListener('keydown', (e) => {
+    if ((e as KeyboardEvent).key === 'Enter') {
+      e.preventDefault();
+      saveCurrentPatch();
+    }
+  });
+
+  // Escape closes the menu, the patch browser, the registration box and the info
+  // sheet; the reminder and the update notice are answered with their own buttons.
+  // F4 opens the info sheet, as it does in NikVerb.
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isOpen(el('register'))) {
-      closeModal(el('register'));
-      e.stopPropagation();
+    if (e.key === 'Escape') {
+      if (!el('ctx')?.hidden || !el('ctx-edit')?.hidden) {
+        closeMenus();
+        e.stopPropagation();
+        return;
+      }
+      if (isOpen(el('patches'))) {
+        cancelPatches();
+        e.stopPropagation();
+        return;
+      }
+      for (const id of ['info', 'register']) {
+        const box = el(id);
+        if (isOpen(box)) {
+          closeModal(box);
+          e.stopPropagation();
+          return;
+        }
+      }
+    }
+    if (e.key === 'F4') {
+      // One sheet at a time: the reminder, the update notice, the patch browser and
+      // the registration box are answered first.
+      if (isOpen(el('nag')) || isOpen(el('update')) || isOpen(el('register')) || isOpen(el('patches'))) return;
+      e.preventDefault();
+      if (isOpen(el('info'))) closeModal(el('info'));
+      else showInfo();
     }
   });
 }
@@ -891,7 +1750,8 @@ declare global {
       meter: (m: unknown) => void;
       zoom: (f: number) => void;
       session: (info: SessionInfo, licensed: boolean, who: string | null, price: string, version: string) => void;
-      licensed: (who: string | null, price: string) => void;
+      licensed: (who: string | null, price: string, devices: Devices | null) => void;
+      presets: (list: Patch[], note: string | null) => void;
       flash: (text: string) => void;
     };
   }
@@ -901,7 +1761,7 @@ window.ku = {
   state(s: unknown) {
     const msg = s as { params?: ParamState; meter?: MeterState };
     if (msg.params) state = { ...state, ...msg.params };
-    if (msg.meter) meter = msg.meter;
+    acceptMeter(msg.meter);
     // The valve names arrive with the state; a stepped control may not have been
     // built yet on the very first message, so the labels are refreshed here too.
     for (const spec of CONTROLS) {
@@ -915,7 +1775,7 @@ window.ku = {
     applyValue(msg.id, msg.value);
   },
   meter(m: unknown) {
-    meter = m as MeterState;
+    acceptMeter(m);
     for (const view of meterViews) view.set(meter);
   },
   /**
@@ -942,13 +1802,22 @@ window.ku = {
     scheduleNag(nagEvery - (info.nagElapsedMs || 0));
   },
   /** A licence reply: registered to `who`, or unregistered when it is null. */
-  licensed(who: string | null, price: string) {
+  licensed(who: string | null, price: string, devices: Devices | null) {
     if (price) priceText = price;
-    renderLicence(who);
+    renderLicence(who, devices);
     if (who) {
       const note = el('reg-note');
       if (note) note.textContent = `Registered to ${who}.`;
     }
+  },
+  /** The host's answer to `preset.list`, `preset.save` or `preset.delete`. */
+  presets(list: Patch[], note: string | null) {
+    patches = Array.isArray(list) ? list : [];
+    // A patch being auditioned may have been renamed or replaced by the save that
+    // produced this list; if it is gone, so is the selection.
+    if (patchSelected && !patches.some((p) => p.name === patchSelected)) patchSelected = null;
+    paintPatchRows();
+    if (note) flash(note);
   },
   flash(text: string) {
     flash(text);
@@ -958,6 +1827,80 @@ window.ku = {
 // ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
+
+/**
+ * A phrase for a panel with no host: a slow swell, an accent on the beat, and a
+ * release between them. It is only ever used by the page standing on its own — the
+ * site's hero, a preview — and writes the same `MeterState` a host would, so the
+ * needles move exactly as they do in the product.
+ */
+function demoMix(): void {
+  // A reader who has asked for less motion gets one honest reading, not a moving
+  // needle: the instrument still reads as working, it just holds still.
+  const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (still) {
+    const m: MeterState = { reduction: [1.4, 1.1], input: 0.2, output: 0.1 };
+    meter = m;
+    for (const view of meterViews) view.set(m);
+    return;
+  }
+
+  // A phrase with a shape rather than a jitter: phrases of two to four accents with a
+  // breath between them, then a quieter bar. The needle has somewhere to go and comes
+  // back — which is what makes the instrument look played instead of wiggling.
+  let l = 0;
+  let r = 0;
+  let targetL = 0;
+  let targetR = 0;
+  let t = 0;
+  let nextHit = 0.5;
+  let remaining = 3 + Math.floor(Math.random() * 3); // accents in this phrase
+  let rest = false;
+
+  window.setInterval(() => {
+    if (document.hidden) return;
+    t += 0.033;
+
+    if (t > nextHit) {
+      if (rest) {
+        // the breath: the needle falls back toward rest and holds there a moment
+        rest = false;
+        targetL = 0.15 + Math.random() * 0.3;
+        targetR = 0.15 + Math.random() * 0.3;
+        nextHit = t + 1.1 + Math.random() * 1.4;
+        remaining = 2 + Math.floor(Math.random() * 3);
+      } else {
+        // an accent: 2 or 3 dB for a beat, 5 to 9 dB on a chorus. The two sides are
+        // never quite equal, because two channels of real music never are.
+        const strong = Math.random() < 0.38;
+        const g = strong ? 4.5 + Math.random() * 4.5 : 1.8 + Math.random() * 2.2;
+        targetL = g * (0.82 + Math.random() * 0.36);
+        targetR = g * (0.82 + Math.random() * 0.36);
+        nextHit = t + (strong ? 0.5 + Math.random() * 0.5 : 0.28 + Math.random() * 0.4);
+        if (--remaining <= 0) rest = true;
+      }
+    } else {
+      // between accents the gain creeps back, the way a vari-mu's release does
+      targetL *= 0.978;
+      targetR *= 0.978;
+    }
+
+    // Two poles: one fast for the attack, one slow for the recovery. A single pole
+    // makes an accent that arrives and leaves at the same speed, which no meter does.
+    const up = 0.42;
+    const down = 0.075;
+    l += (targetL - l) * (targetL > l ? up : down);
+    r += (targetR - r) * (targetR > r ? up : down);
+
+    const m: MeterState = {
+      reduction: [l, r],
+      input: Math.min(1, 0.18 + l * 0.03),
+      output: Math.min(1, 0.1 + l * 0.02),
+    };
+    meter = m;
+    for (const view of meterViews) view.set(m);
+  }, 33);
+}
 
 function boot() {
   // Pick how the plate is scaled before anything is measured, so the first frame is
@@ -970,31 +1913,74 @@ function boot() {
   paintAll();
   requestState();
 
-  // The registration mark, the reminder and the update notice exist only where a
-  // host can answer them. A page opened on its own — the site's live panel, a
-  // preview — draws the plate and leaves them out.
+  // **One line for the plugin's `editor.log`.** A page the engine reports hidden is
+  // given no animation frames and its timers are throttled to about one a minute,
+  // which freezes the needles and the valve while the knobs keep working — so if the
+  // meters ever look dead again, this line says whether that is the reason.
+  if (window.KU_PLUGIN && window.ipc) {
+    window.ipc.postMessage(
+      JSON.stringify({
+        cmd: 'diag',
+        text: `${document.visibilityState} hidden=${document.hidden} rAF=${typeof requestAnimationFrame}`,
+      }),
+    );
+  }
+
+  // The finish is the page's own business, not the host's: it works the same in a
+  // plug-in window, the app and a browser preview.
+  const themeBtn = el<HTMLButtonElement>('theme-btn');
+  setFinish(currentFinish());
+  themeBtn?.addEventListener('click', () => {
+    // Pressing the mark in an embedded frame sets the page's finish from here on, so a
+    // reader who turns the instrument over does not have it snapped back.
+    hoveringOther = false;
+    setFinish(currentFinish() === 'dark' ? 'bright' : 'dark');
+    pageFinish = currentFinish();
+  });
+  // A page that embeds this one (the site's hero) may ask to see the other finish.
+  if (window.parent !== window) watchParent();
+
+  // The registration mark, the info mark, the reminder and the update notice exist
+  // only where a host can answer them. A page opened on its own — the site's live
+  // panel, a preview — draws the plate and leaves them out.
   if (hasHost) {
     bindSessionUi();
     askSession();
   } else {
     el('lic-chip')?.remove();
+    el('info-btn')?.remove();
+    el('patches-btn')?.remove();
+    // Still no browser menu: a page of the instrument must not offer "Save as…" or
+    // "Reload", even where there is no host to draw a menu of our own.
+    document.addEventListener('contextmenu', (e) => e.preventDefault(), { capture: true });
   }
 
-  // The needle animates; the rest of the panel does not. One loop, paused when the
-  // window is hidden so a closed editor costs nothing.
+  // **A page with no host plays its own mix.** On the site the panel is embedded and
+  // nobody is sending it meters, so without this the needles would sit at zero and the
+  // instrument would read as a picture. The demo lives here rather than in the page
+  // that embeds it: a parent has to reach across a document boundary to drive another
+  // frame, which a browser may refuse, while the frame can always drive itself.
+  if (!hasHost) demoMix();
+
+  // **One clock for the needles, the valve and the meter poll.**
+  //
+  // A plain interval, not `requestAnimationFrame`, and never gated on
+  // `document.hidden`. Inside a host's editor the page can be reported hidden while
+  // it is on screen on the desk; a document in that state gets no animation frames at
+  // all, and the old code also stopped asking for meters — which left both needles
+  // and the valve frozen at rest for the life of the window while every knob still
+  // worked. 30 Hz is the rate the meter is fed at, and far more than a needle with a
+  // 130 ms lag needs.
   let last = performance.now();
-  function frame(now: number) {
+  window.setInterval(() => {
+    const now = performance.now();
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    if (!document.hidden) for (const view of built.meters) view.tick(dt);
-    requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
-
-  // The needle is fed at 30 Hz: smooth to the eye, a tenth of the audio rate, and
-  // cheap enough that a host with twenty instances does not notice.
-  window.setInterval(() => {
-    if (!document.hidden) requestMeter();
+    for (const view of built.meters) view.tick(dt);
+    // The valve glows with the signal: the same level the needles read, so the
+    // glass and the meters are describing one thing.
+    valveView?.glow(meter.input, dt);
+    requestMeter();
   }, 33);
 
   // A window resize is the ordinary case. The observer catches the one the `resize`
@@ -1022,7 +2008,7 @@ export function attachGrip(): void {
     grip.setPointerCapture(e.pointerId);
   });
   grip.addEventListener('pointermove', (e) => {
-    if (!grip.hasPointerCapture(e.pointerId)) return;
+    if (grip.hasPointerCapture && !grip.hasPointerCapture(e.pointerId)) return;
     requestResize(
       Math.max(720, window.innerWidth + e.movementX),
       Math.max(448, window.innerHeight + e.movementY),

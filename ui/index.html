@@ -4,6 +4,20 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Variable MU Compressor</title>
+    <!-- The finish, chosen before the first paint. Bright is the plate as it ships;
+         dark is the artwork's own black-navy and copper. A saved choice wins, and it
+         is applied here rather than in the panel script so the plate never flashes
+         aluminium before turning over. -->
+    <script>
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem('vmu.finish'); } catch (e) {}
+        // **The dark plate is what ships.** It is the artwork's own finish and the
+        // one the instrument is photographed in; a reader who has chosen brighter
+        // keeps it, and everyone else opens on the dark panel.
+        document.documentElement.dataset.theme = t === 'bright' ? 'bright' : 'dark';
+      })();
+    </script>
     <link rel="stylesheet" href="/src/panel.css" />
   </head>
   <body>
@@ -13,20 +27,66 @@
       <header class="plate">
         <div class="left">
           <span class="brand">VARIABLE <em>MU</em> COMPRESSOR</span>
+          <!-- The version belongs to the name: it is the plate's own small print,
+               read left to right with it. -->
+          <span class="ver" id="brand-ver">v0.1.22</span>
         </div>
         <div class="right">
+          <!-- The patch door. It sits with the other legends on the plate and opens
+               the browser: twenty settings that ship, and the player's own. -->
+          <button type="button" class="lic-chip patches-chip" id="patches-btn" title="Patches">Patches</button>
           <!-- The registration mark: a legend like the others on the plate, and the
                door to the registration box. It reads "Unregistered" until a key is
                installed, then who the copy belongs to. -->
           <button type="button" class="lic-chip" id="lic-chip" title="Registration">Unregistered</button>
           <span class="kind">STEREO</span>
-          <span class="ver" id="brand-ver">v0.1.8</span>
+          <!-- The two marks, at the extreme right of the plate: the info sheet and
+               the finish. The info mark is the maker, the icon, the version and the
+               socials on one sheet — the same door NikVerb's title bar carries (F4
+               there too). The finish is a moon in the bright plate, a sun in the dark
+               one, and no lettering: the press switches to the thing it shows. -->
+          <button type="button" class="info-chip" id="info-btn" title="Info (F4)" aria-label="Info">
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.1v4.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="4.9" r=".95" fill="currentColor"/></svg>
+          </button>
+          <button type="button" class="theme-chip" id="theme-btn" title="Bright or dark" aria-label="Bright or dark">
+            <svg class="moon-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.2 8.2 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg>
+            <svg class="sun-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></svg>
+          </button>
         </div>
       </header>
 
       <div class="body">
         <div class="bay" aria-label="Left channel"></div>
-        <div class="bank" aria-label="Controls"></div>
+        <div class="bank" aria-label="Controls">
+          <!-- **The valves, in the middle of the plate**, behind a window: the valve
+               fitted, photographed, lit by the filament and by the signal. Five
+               layers, one per valve, cross-faded as the Tube control moves; the whole
+               window brightens with the input, so a unit that is working looks like
+               one. The panels do not exist without a host either — this is a picture
+               of the instrument, and the instrument is always lit. -->
+          <div class="valve-slot" id="valve-slot">
+            <div class="valve-window" id="valve-window">
+              <div class="valve-glow"></div>
+              <div class="valve-photo v0"></div>
+              <div class="valve-photo v1"></div>
+              <div class="valve-photo v2"></div>
+              <div class="valve-photo v3"></div>
+              <div class="valve-photo v4"></div>
+              <!-- **The filament's own pulse.** A valve in a powered box is never
+                   still: the heater breathes, low to bright to low, whether or not
+                   music is playing. This layer is that pulse, animated in CSS so it
+                   runs at the display's rate and costs the page nothing; the signal
+                   adds its own bloom on top of it. -->
+              <div class="valve-heat"></div>
+              <div class="valve-bloom"></div>
+              <div class="valve-glass"></div>
+            </div>
+            <div class="valve-cartouche">
+              <span class="valve-name" id="valve-name">6386U</span>
+              <span class="valve-role">VARIABLE MU</span>
+            </div>
+          </div>
+        </div>
         <div class="bay" aria-label="Right channel"></div>
       </div>
 
@@ -63,11 +123,11 @@
       <div class="modal-card">
         <p class="modal-kicker">Update</p>
         <h2 id="upd-title">Variable MU Compressor <span id="upd-new">—</span> is available</h2>
-        <p>You are playing version <b id="upd-cur">—</b>. The new version is on the download
-        page, with what changed in the changelog. Your settings, your sessions and your
+        <p>You are playing version <b id="upd-cur">—</b>. The new version is on the website's
+        front page, with what changed in the changelog. Your settings, your patches and your
         licence carry over.</p>
         <div class="modal-actions">
-          <button class="modal-btn primary" id="upd-download" type="button">Open the download page</button>
+          <button class="modal-btn primary" id="upd-download" type="button">Open the download</button>
           <button class="modal-btn" id="upd-later" type="button">Later</button>
         </div>
         <p class="modal-note">Variable MU looks for a new version once each time it starts.</p>
@@ -76,9 +136,15 @@
 
     <!-- ====================================================== registration -->
     <div class="modal" id="register" role="dialog" aria-modal="true" aria-labelledby="reg-title">
-      <div class="modal-card">
-        <p class="modal-kicker">Registration</p>
-        <h2 id="reg-title">Register Variable MU Compressor</h2>
+      <div class="modal-card has-x">
+        <button class="modal-x" id="reg-x" type="button" aria-label="Close" title="Close">&times;</button>
+        <div class="info-head reg-head">
+          <span class="info-icon" role="img" aria-label="Variable MU Compressor icon"></span>
+          <div class="info-name">
+            <p class="modal-kicker">Registration</p>
+            <h2 id="reg-title">Register Variable MU Compressor</h2>
+          </div>
+        </div>
         <p class="lic-state no" id="reg-state">Unregistered</p>
         <p class="modal-note" id="reg-note">The licence key is the one e-mailed after the purchase.
         Name and e-mail must be typed exactly as they were given at the order.</p>
@@ -101,6 +167,112 @@
         <p class="modal-note"><button class="modal-link" id="reg-terms" type="button">Licence terms</button>
         &middot; <button class="modal-link" id="reg-site" type="button">variablemu.nikkoid.com</button></p>
       </div>
+    </div>
+
+    <!-- ============================================================== info -->
+    <!-- The maker's sheet, after NikVerb's: what this is, who made it, the version,
+         where to find us, and the two doors to a licence. -->
+    <div class="modal" id="info" role="dialog" aria-modal="true" aria-labelledby="info-title">
+      <div class="modal-card info-card has-x">
+        <button class="modal-x" id="info-x" type="button" aria-label="Close" title="Close">&times;</button>
+        <div class="info-head">
+          <span class="info-icon" role="img" aria-label="Variable MU Compressor icon"></span>
+          <div class="info-name">
+            <p class="modal-kicker">Nikkoid</p>
+            <h2 id="info-title">Variable MU Compressor</h2>
+            <p class="info-ver">Stereo vari-mu &middot; <span id="info-ver">v0.1.9</span></p>
+          </div>
+        </div>
+        <p><b>Nikkoid's</b> two-channel vari-mu compressor: a feedback detector blended
+        with the input so the ratio climbs with drive, five valve models, and a release
+        that lengthens with the depth of the compression. Made by
+        <b>Nicolas Choukroun</b>.</p>
+        <div class="info-links">
+          <a class="info-link" href="https://t.me/cryptonikko" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M21 4.5 2.9 11.4c-.8.3-.8 1.4.1 1.6l4.5 1.2 1.7 5.3c.2.7 1.1.8 1.5.2l2.5-3 4.8 3.5c.6.4 1.4.1 1.5-.6L22.4 5.5c.2-.8-.6-1.4-1.4-1zM8.6 14.2l9-6.6-7.2 7.4-.3 3z" fill="currentColor"/></svg>
+            Telegram</a>
+          <a class="info-link" href="https://x.com/cryptonikkoid" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M3 3h4.6l5 6.7L18.2 3H21l-6.7 7.8L21.4 21h-4.6l-5.3-7.1L5.3 21H2.5l7.2-8.4z" fill="currentColor"/></svg>
+            X</a>
+          <a class="info-link" href="https://discord.com/users/1537826350759415811" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M19.5 5.4A17 17 0 0 0 15.2 4l-.4.8a13 13 0 0 1 3.6 1.2 12.6 12.6 0 0 0-10.8 0A13 13 0 0 1 11.2 4.8L10.8 4a17 17 0 0 0-4.3 1.4C3.8 9.3 3.1 13 3.4 16.6a17 17 0 0 0 5.2 2.6l.9-1.5a11 11 0 0 1-1.7-.8l.4-.3a12.2 12.2 0 0 0 10.6 0l.4.3c-.5.3-1.1.6-1.7.8l.9 1.5a17 17 0 0 0 5.2-2.6c.4-4.2-.7-7.9-3.1-11.2zM9.7 14.6c-.8 0-1.5-.8-1.5-1.7s.7-1.7 1.5-1.7 1.5.8 1.5 1.7-.7 1.7-1.5 1.7zm4.6 0c-.8 0-1.5-.8-1.5-1.7s.7-1.7 1.5-1.7 1.5.8 1.5 1.7-.7 1.7-1.5 1.7z" fill="currentColor"/></svg>
+            Discord</a>
+        </div>
+        <div class="modal-actions">
+          <button class="modal-btn primary" id="info-register" type="button">Register this copy</button>
+          <button class="modal-btn" id="info-buy" type="button">Buy a licence</button>
+        </div>
+        <p class="modal-note"><button class="modal-link" id="info-site" type="button">variablemu.nikkoid.com</button>
+        &middot; <button class="modal-link" id="info-terms" type="button">Licence terms</button>
+        &middot; <button class="modal-link" id="info-changelog" type="button">What changed</button></p>
+        <p class="modal-note">&copy; 2026 Nicolas Choukroun &middot; distributed by Nikkoid</p>
+      </div>
+    </div>
+
+    <!-- ========================================================== patches -->
+    <!-- The patch browser. It is a sheet like the others, wide because it holds two
+         lists. **Selecting a name only previews it**: the values go to the engine the
+         same way a hand on a knob would, so it can be heard in place, and Cancel puts
+         the exact state from before the sheet opened back. Apply keeps it. -->
+    <div class="modal" id="patches" role="dialog" aria-modal="true" aria-labelledby="pat-title">
+      <div class="modal-card patches-card has-x">
+        <button class="modal-x" id="pat-x" type="button" aria-label="Close" title="Close">&times;</button>
+        <p class="modal-kicker">Patches</p>
+        <h2 id="pat-title">Variable MU Compressor</h2>
+        <p class="pat-hint" id="pat-hint">Pick a name to hear it. <b>Apply</b> keeps it; <b>Cancel</b> puts every control back as it was.</p>
+
+        <div class="pat-body">
+          <section class="pat-col">
+            <h3>Factory</h3>
+            <ol class="pat-list" id="pat-factory"></ol>
+          </section>
+          <section class="pat-col">
+            <h3>Yours</h3>
+            <ol class="pat-list" id="pat-user"></ol>
+            <p class="pat-empty" id="pat-empty">Nothing saved yet.</p>
+            <div class="pat-save">
+              <label for="pat-name">Save the current setting as</label>
+              <div class="pat-save-row">
+                <input type="text" id="pat-name" maxlength="40" spellcheck="false" autocomplete="off" placeholder="Patch name">
+                <button class="modal-btn" id="pat-save" type="button">Save</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="pat-preview" id="pat-preview">
+          <span class="pat-now" id="pat-now">No patch selected</span>
+          <span class="pat-state" id="pat-state"></span>
+        </div>
+
+        <div class="modal-actions">
+          <button class="modal-btn primary" id="pat-apply" type="button" disabled>Apply</button>
+          <button class="modal-btn" id="pat-cancel" type="button">Cancel</button>
+          <button class="modal-btn" id="pat-delete" type="button" hidden>Delete this patch</button>
+        </div>
+        <p class="modal-note">A patch carries the finish it was made in, so a patch made in
+        the dark plate opens in the dark plate.</p>
+      </div>
+    </div>
+
+    <!-- The right-click menu. **The only menu the panel shows**: the same doors the
+         top bar carries, and no trace of the web page underneath. Text fields get a
+         small editing menu instead, because pasting a licence key is the point there. -->
+    <div class="ctx" id="ctx" role="menu" aria-label="Panel menu" hidden>
+      <button class="ctx-item" id="ctx-patches" type="button" role="menuitem">Patches…</button>
+      <button class="ctx-item" id="ctx-register" type="button" role="menuitem">Registration…</button>
+      <button class="ctx-item" id="ctx-info" type="button" role="menuitem">Info…</button>
+      <div class="ctx-sep" id="ctx-sep"></div>
+      <button class="ctx-item" id="ctx-finish" type="button" role="menuitem">Dark finish</button>
+    </div>
+
+    <!-- The text field's own menu: the four things a right-click in a field has to
+         offer, since the browser's menu is gone everywhere. -->
+    <div class="ctx" id="ctx-edit" role="menu" aria-label="Field menu" hidden>
+      <button class="ctx-item" id="ctx-cut" type="button" role="menuitem">Cut</button>
+      <button class="ctx-item" id="ctx-copy" type="button" role="menuitem">Copy</button>
+      <button class="ctx-item" id="ctx-paste" type="button" role="menuitem">Paste</button>
+      <button class="ctx-item" id="ctx-selectall" type="button" role="menuitem">Select all</button>
     </div>
 
     <!-- The panel's own toast: a licence refusal, a URL the machine could not open. -->

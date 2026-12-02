@@ -1,6 +1,6 @@
 [package]
 name = "variablemu-plugin"
-version = "0.1.8"
+version = "0.1.22"
 edition = "2021"
 rust-version = "1.89"
 description = "Variable MU - a vari-mu compressor, as VST3 and CLAP"

@@ -130,7 +130,10 @@ mod tests {
         begin();
         let j = json();
         assert!(j.contains("\"updateChecked\":"), "{j}");
-        assert!(j.contains(&format!("\"nagIntervalMs\":{NAG_INTERVAL_MS}")), "{j}");
+        assert!(
+            j.contains(&format!("\"nagIntervalMs\":{NAG_INTERVAL_MS}")),
+            "{j}"
+        );
         assert!(j.contains("\"nagElapsedMs\":"), "{j}");
     }
 }

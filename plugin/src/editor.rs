@@ -43,7 +43,8 @@ use nih_plug::prelude::{Editor, GuiContext, ParentWindowHandle};
 use parking_lot::Mutex;
 
 use crate::bridge::{bridge, HostSync, Message};
-use crate::{KuParams, Meter, EDITOR_HEIGHT, EDITOR_WIDTH};
+use crate::host::GuiHost;
+use crate::{KuParams, Meter, SharedMirror, EDITOR_HEIGHT, EDITOR_WIDTH};
 
 /// The panel, served to the webview from `variablemu://localhost/`.
 const PAGE: &str = include_str!("ui.html");
@@ -88,9 +89,14 @@ fn log(msg: &str) {
 
 /// Build the editor, or `None` when this platform has none.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub fn make(params: Arc<KuParams>, meter: Arc<Meter>) -> Option<Box<dyn Editor>> {
+pub fn make(
+    params: Arc<KuParams>,
+    panel: SharedMirror,
+    meter: Arc<Meter>,
+) -> Option<Box<dyn Editor>> {
     Some(Box::new(KuEditor {
         params,
+        panel,
         meter,
         webview: Arc::new(Mutex::new(WebViewSlot(None, None))),
         scale: Mutex::new(1.0),
@@ -132,6 +138,11 @@ impl Drop for EditorHandle {
 
 pub struct KuEditor {
     params: Arc<KuParams>,
+    /// The values the DSP is running on. The page is drawn from these, never from the
+    /// host's parameters: a host that accepts a GUI edit without echoing it back to
+    /// the processor leaves those at their defaults (Cubase does), and the plate would
+    /// then show a knob at 0 % while the audio ran at something else.
+    panel: SharedMirror,
     meter: Arc<Meter>,
     webview: Arc<Mutex<WebViewSlot>>,
     scale: Mutex<f32>,
@@ -148,8 +159,13 @@ impl KuEditor {
     }
 
     /// Send the whole state to the page. GUI thread only.
+    ///
+    /// The values come from the mirror — the ones the DSP is using — after picking up
+    /// anything the host has moved since the last time it was asked. That is what makes
+    /// the plate agree with the audio for a page edit the host never echoed, and what
+    /// lets an automated knob follow its lane while the window is open.
     fn push_state(&self) {
-        let json = self.params.to_json();
+        let json = self.panel.sync_and_json(self.params.snapshot());
         let (reduction, input, output) = self.meter.read();
         let script = format!(
             "window.ku && window.ku.state({})",
@@ -177,6 +193,7 @@ impl Editor for KuEditor {
         context: Arc<dyn GuiContext>,
     ) -> Box<dyn Any + Send> {
         let params = self.params.clone();
+        let panel = self.panel.clone();
         let meter = self.meter.clone();
         let webview = self.webview.clone();
         let scale = *self.scale.lock();
@@ -190,6 +207,7 @@ impl Editor for KuEditor {
         let host = Arc::new(GuiHost {
             context,
             params: params.clone(),
+            panel: panel.clone(),
         });
         let profile = app_dir().join("webview");
         let _ = std::fs::create_dir_all(&profile);
@@ -202,7 +220,7 @@ impl Editor for KuEditor {
 
         let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let host_for_bridge = Arc::clone(&host_for_bridge);
-            let params_for_bridge = params.clone();
+            let panel_for_bridge = panel.clone();
             let meter_for_bridge = meter.clone();
 
             let builder = wry::WebViewBuilder::new_with_web_context(&mut web_context)
@@ -226,6 +244,17 @@ impl Editor for KuEditor {
                     let Ok(msg) = serde_json::from_str::<Message>(request.body()) else {
                         return;
                     };
+
+                    // **The page's own report of whether it is visible.** A page the
+                    // engine thinks is hidden gets no animation frames and its timers
+                    // are throttled to about one a minute, which freezes the meters and
+                    // the valve while every knob still works. The panel sends this once
+                    // at boot; it lands in `editor.log` so the question can be answered
+                    // from a customer's machine instead of guessed at.
+                    if msg.cmd == "diag" {
+                        log(&format!("page: {}", msg.text));
+                        return;
+                    }
 
                     // The corner grip: nih-plug will not let a host drag the frame,
                     // but it will let the plugin ask for a new size. The page sends
@@ -254,8 +283,10 @@ impl Editor for KuEditor {
                         return;
                     }
 
+                    // The state half of the bridge is the mirror, so `ready` and a
+                    // saved patch carry the values the DSP is using.
                     let script = bridge(
-                        &*params_for_bridge,
+                        &*panel_for_bridge,
                         &meter_for_bridge,
                         &*host_for_bridge,
                         &msg,
@@ -274,7 +305,17 @@ impl Editor for KuEditor {
             match parent {
                 #[cfg(target_os = "windows")]
                 ParentWindowHandle::Win32Hwnd(hwnd) => {
-                    builder.build_as_child(&HwndParent(hwnd as isize))
+                    // **Not a browser.** WebView2's own context menu (Back, Reload,
+                    // Save as, Inspect) and its browser accelerators (F5, Ctrl+R)
+                    // are switched off at the engine, not only in the page: a
+                    // customer who presses F5 in a plug-in window must not reload
+                    // the editor, and a right-click must never name the technology
+                    // this is built on.
+                    use wry::WebViewBuilderExtWindows;
+                    builder
+                        .with_default_context_menus(false)
+                        .with_browser_accelerator_keys(false)
+                        .build_as_child(&HwndParent(hwnd as isize))
                 }
                 #[cfg(target_os = "macos")]
                 ParentWindowHandle::AppKitNsView(view) => {
@@ -288,6 +329,15 @@ impl Editor for KuEditor {
 
         match created {
             Ok(Ok(view)) => {
+                // **Say the editor is visible.** WebView2 decides a page's visibility
+                // from the controller's own flag, and a page reported hidden gets no
+                // animation frames at all and timers throttled to roughly one a
+                // minute: the needles and the valve freeze for as long as the window
+                // is open, while every knob — which works off pointer events — keeps
+                // responding. A child view created inside a host's window can be left
+                // with that flag off, so set it explicitly; on a view that is already
+                // shown this is a no-op.
+                let _ = view.set_visible(true);
                 *webview.lock() = WebViewSlot(Some(view), Some(web_context));
                 self.push_state();
             }
@@ -316,32 +366,25 @@ impl Editor for KuEditor {
         false
     }
 
-    // Host parameter moves reach the page through its own poll. These callbacks may
-    // run on any thread — the audio thread included — and a webview may only be
-    // touched from the GUI thread, so they do nothing here.
-    fn param_value_changed(&self, _id: &str, _normalized_value: f32) {}
+    /// **The host's side of the panel.** nih-plug posts these to the GUI thread while
+    /// the editor is open — the only thread that may touch the webview — and calls them
+    /// when the host stores a value: our own write once it has been applied, a preset
+    /// or state restored, and automation as it plays. Sending the whole state is one
+    /// path for all of them, and the page skips any control under the pointer, so a
+    /// drag is never fought.
+    fn param_value_changed(&self, _id: &str, _normalized_value: f32) {
+        // One control. `push_state` picks up whatever the host moved, so the plate
+        // follows the host and the DSP agrees with both.
+        self.push_state();
+    }
     fn param_modulation_changed(&self, _id: &str, _modulation_offset: f32) {}
-    fn param_values_changed(&self) {}
-}
-
-/// Open a URL in the system browser. Best effort, by design: the panel's fallback
-/// message already tells the customer where to go if this does nothing.
-pub(crate) fn open_in_browser(url: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        // The URL handler directly, **not** `cmd /C start`: cmd would read `&`, `|`
-        // or `^` in a URL as its own syntax and run what followed.
-        let _ = std::process::Command::new("rundll32.exe")
-            .args(["url.dll,FileProtocolHandler", url])
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    fn param_values_changed(&self) {
+        // **Every control, changed or not.** This is the host's "a preset or a state
+        // was loaded" signal — not sent while a knob is dragged — and a patch may
+        // leave a control on the number the host already had, which change-detection
+        // alone would not adopt.
+        self.panel.adopt_all(self.params.snapshot());
+        self.push_state();
     }
 }
 
@@ -357,84 +400,6 @@ fn parse_size(text: &str) -> Option<(u32, u32)> {
         (w.round() as u32).clamp(MIN_W, MAX_W),
         (h.round() as u32).clamp(MIN_H, MAX_H),
     ))
-}
-
-// ---------------------------------------------------------------------------
-// The host
-// ---------------------------------------------------------------------------
-
-/// The real `HostSync`: writes one parameter through the GUI context, so the host
-/// records the change, the automation lane moves, and the plugin's own value is the
-/// one the bridge then echoes back.
-struct GuiHost {
-    context: Arc<dyn GuiContext>,
-    params: Arc<KuParams>,
-}
-
-impl HostSync for GuiHost {
-    /// The page cannot open a browser from inside WebView2, so the plugin does it.
-    /// The URL has already been through the bridge's allowlist; `true` means it was
-    /// handed to the system and the page needs no fallback message.
-    fn open(&self, url: &str) -> bool {
-        open_in_browser(url);
-        true
-    }
-
-    fn set(&self, id: &str, value: f64) -> bool {
-        use nih_plug::prelude::ParamSetter;
-        let setter = ParamSetter::new(&*self.context);
-        let v = value as f32;
-        match id {
-            "input" => Self::float(&setter, &self.params.input, v),
-            "thresh" => Self::float(&setter, &self.params.threshold, v),
-            "attack" => Self::float(&setter, &self.params.attack, v),
-            "output" => Self::float(&setter, &self.params.output, v),
-            "link" => Self::float(&setter, &self.params.link, v),
-            "recovery" => {
-                let i = value.round() as i32;
-                setter.begin_set_parameter(&self.params.recovery);
-                setter.set_parameter(&self.params.recovery, i.clamp(0, 4));
-                setter.end_set_parameter(&self.params.recovery);
-                true
-            }
-            "tube" => {
-                let i = value.round() as i32;
-                let max = (crate::TUBES.len() - 1) as i32;
-                setter.begin_set_parameter(&self.params.tube);
-                setter.set_parameter(&self.params.tube, i.clamp(0, max));
-                setter.end_set_parameter(&self.params.tube);
-                true
-            }
-            "limit" => Self::bool(&setter, &self.params.limit, value >= 0.5),
-            "schp" => Self::bool(&setter, &self.params.sc_hp, value >= 0.5),
-            "power" => Self::bool(&setter, &self.params.power, value >= 0.5),
-            _ => false,
-        }
-    }
-}
-
-impl GuiHost {
-    fn float(
-        setter: &nih_plug::prelude::ParamSetter,
-        param: &nih_plug::prelude::FloatParam,
-        v: f32,
-    ) -> bool {
-        setter.begin_set_parameter(param);
-        setter.set_parameter(param, v);
-        setter.end_set_parameter(param);
-        true
-    }
-
-    fn bool(
-        setter: &nih_plug::prelude::ParamSetter,
-        param: &nih_plug::prelude::BoolParam,
-        v: bool,
-    ) -> bool {
-        setter.begin_set_parameter(param);
-        setter.set_parameter(param, v);
-        setter.end_set_parameter(param);
-        true
-    }
 }
 
 // ---------------------------------------------------------------------------

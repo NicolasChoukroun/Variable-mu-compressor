@@ -5,17 +5,25 @@
 //! `variablemu-core`, and this crate owns what only a plugin has:
 //!
 //! 1. **The host's audio thread.** A `process` that hands the buffer to the engine.
-//! 2. **The host's parameters.** The ten controls, re-exported from the core crate.
+//! 2. **The host's parameters.** The controls, re-exported from the core crate.
 //! 3. **The editor.** A webview child window (see `editor.rs` and `ui.html`).
 //!
 //! ## Why there is no preset document
 //!
 //! NikVerb keeps a whole patch document beside its host parameters, because a
 //! reverb patch is hundreds of fields and only a handful are automatable. A
-//! compressor is the opposite: the panel has ten controls, every one of them *is* a
-//! host parameter, and a preset is the parameter values. So there is no second
-//! source of truth here, and no class of bug where the panel and the host disagree.
-//! If a patch format is ever needed, the host's own preset mechanism already is one.
+//! compressor is the opposite: the panel has a handful of controls, every one of them *is* a
+//! host parameter, and a preset is the parameter values. So there is no second patch
+//! document and no patch format of our own; the host's preset mechanism is one.
+//!
+//! ## Why the DSP does not read the parameters directly
+//!
+//! A host is allowed to accept a GUI edit with `performEdit` and never hand it back to
+//! the processor, and nih-plug only writes a parameter from the GUI when the host is
+//! not processing — so reading `KuParams` in `process` meant reading the defaults for
+//! ever in Cubase, and the unit compressed nothing. [`VariableMu::block_params`] reads a
+//! mirror instead: the page's writes, plus every value the host has moved. See
+//! `core/src/mirror.rs`. **Never call `self.params.engine_params()` from `process`.**
 //!
 //! ## What runs where
 //!
@@ -35,11 +43,16 @@
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod editor;
 
+// **Platform-neutral on purpose.** Everything the page's writes do to the plug-in and
+// to the host lives here, so it compiles and is tested on Linux too — the machine this
+// was diagnosed on. See the module docs for the Cubase failure it exists to prevent.
+mod host;
+
 // The shared half, re-exported so `crate::KuParams`, `crate::bridge` and the rest keep
 // reading the same from inside this crate (and from `editor.rs`).
 pub use variablemu_core::{
-    bridge, values, KuParams, Meter, PanelState, Store, Values, EDITOR_HEIGHT, EDITOR_WIDTH,
-    RECOVERIES, TUBES,
+    bridge, values, KuParams, Meter, PanelMirror, PanelState, SharedMirror, Store, Values,
+    EDITOR_HEIGHT, EDITOR_WIDTH, RECOVERIES, TUBES,
 };
 
 use std::sync::Arc;
@@ -52,6 +65,11 @@ use nih_plug::prelude::*;
 
 pub struct VariableMu {
     params: Arc<KuParams>,
+    /// **What the audio thread actually runs on.** The page writes here as well as to
+    /// the host, because a host is allowed to accept a GUI edit with `performEdit` and
+    /// never hand it back to the processor — Cubase does exactly that, and it made the
+    /// unit compress nothing. See `core/src/mirror.rs`.
+    panel: SharedMirror,
     engine: variablemu_engine::Engine,
     meter: Arc<Meter>,
     /// The sample rate the engine was last prepared for, so a redundant
@@ -66,11 +84,26 @@ impl Default for VariableMu {
     fn default() -> Self {
         Self {
             params: Arc::new(KuParams::default()),
+            panel: Arc::new(PanelMirror::new()),
             engine: variablemu_engine::Engine::new(48_000.0),
             meter: Arc::new(Meter::default()),
             prepared_rate: 0.0,
             mute_gain: 1.0,
         }
+    }
+}
+
+impl VariableMu {
+    /// **The parameters for the block about to be processed.**
+    ///
+    /// The host's snapshot first, so anything it moved — automation, a preset, a
+    /// restored session — reaches the engine; then the values the page owns, which
+    /// the host may never have applied. Never `self.params.engine_params()` directly:
+    /// a host that accepts a GUI edit with `performEdit` without echoing it back to
+    /// the processor leaves the parameters at their defaults for ever, and that is
+    /// exactly what happened in Cubase. See `core/src/mirror.rs`.
+    fn block_params(&self) -> variablemu_engine::Params {
+        self.panel.engine_params(self.params.snapshot())
     }
 }
 
@@ -115,9 +148,17 @@ impl Plugin for VariableMu {
         // The session starts when the plugin loads, not when an editor opens: the
         // first reminder is ten minutes after the host brought us in.
         variablemu_core::session::begin();
+        // **The host's values are the starting point.** A session restored from disk is
+        // already in the parameters when `initialize` runs, so the mirror takes them
+        // before the first block — and a fresh instance takes the defaults. "All of
+        // them", not "the ones that changed": nih-plug re-initialises after a state
+        // restore, and a restored patch is allowed to leave a control where it was.
+        self.panel.adopt_all(self.params.snapshot());
         if (buffer_config.sample_rate - self.prepared_rate).abs() > 0.5 {
-            self.engine
-                .prepare(buffer_config.sample_rate, &self.params.engine_params());
+            self.engine.prepare(
+                buffer_config.sample_rate,
+                &self.panel.engine_params(self.params.snapshot()),
+            );
             self.prepared_rate = buffer_config.sample_rate;
         }
         true
@@ -133,7 +174,7 @@ impl Plugin for VariableMu {
         _aux: &mut AuxiliaryBuffers,
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        let params = self.params.engine_params();
+        let params = self.block_params();
         let channels = buffer.as_slice();
         let meter = match channels {
             // The layout declares two channels. A host that hands one anyway is
@@ -149,7 +190,11 @@ impl Plugin for VariableMu {
         // reminder), and it is read once per block and ramped here — never inside
         // the DSP, which would make every audio test depend on a reminder's timing.
         // 5 ms is below the ear's ability to hear a step and well above a click.
-        let target = if variablemu_core::session::muted() { 0.0 } else { 1.0 };
+        let target = if variablemu_core::session::muted() {
+            0.0
+        } else {
+            1.0
+        };
         if (self.mute_gain - target).abs() > f32::EPSILON {
             let step = (1.0 / (0.005 * self.prepared_rate.max(1.0))).min(1.0);
             let gain = if target > self.mute_gain {
@@ -178,7 +223,7 @@ impl Plugin for VariableMu {
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
-            editor::make(self.params.clone(), self.meter.clone())
+            editor::make(self.params.clone(), self.panel.clone(), self.meter.clone())
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
@@ -216,6 +261,29 @@ nih_export_vst3!(VariableMu);
 mod tests {
     use super::*;
 
+    /// **The wiring the bug hid in.** The block's parameters come from the mirror, so a
+    /// value the page wrote is what the engine runs on even while the host's own
+    /// parameter object still says 0 %. Asserted on the object the host actually drives,
+    /// because the previous tests passed while the product compressed nothing.
+    #[test]
+    fn the_audio_path_reads_the_page_and_not_the_stale_host() {
+        let plugin = VariableMu::default();
+        plugin.panel.sync_host(plugin.params.snapshot());
+        assert_eq!(plugin.block_params().compression, 0.0);
+
+        let _ = plugin.panel.write("thresh", 100.0);
+        assert_eq!(
+            plugin.params.threshold.value(),
+            0.0,
+            "the host never applied the edit, as in Cubase"
+        );
+        assert_eq!(
+            plugin.block_params().compression,
+            1.0,
+            "the block must run at the panel's value"
+        );
+    }
+
     #[test]
     fn every_control_maps_to_the_engine() {
         let p = KuParams::default();
@@ -223,6 +291,7 @@ mod tests {
         assert_eq!(e.compression, 0.0);
         assert_eq!(e.model, variablemu_engine::model::DEFAULT_MODEL);
         assert_eq!(e.recovery_ms, RECOVERIES[2]);
+        assert_eq!(e.valve_drive, 0.0, "the clean engine is the default");
         assert_eq!(e.mode, variablemu_engine::Mode::Compress);
         assert!(e.power);
     }
@@ -266,7 +335,7 @@ mod tests {
         let json = KuParams::default().to_json();
         for id in [
             "input", "thresh", "attack", "recovery", "limit", "link", "schp", "output", "tube",
-            "power",
+            "valve", "power",
         ] {
             assert!(
                 json.get(id).is_some(),

@@ -1,7 +1,7 @@
 //! **The panel's own model** — parameters, the meter, and the protocol the page speaks.
 //!
 //! The plugin's editor and the standalone app draw the same panel from the same page, so
-//! they must agree on three things: what the ten controls are, what the needles read, and
+//! they must agree on three things: what the controls are, what the needles read, and
 //! what a message from the page means. All three live here, in a crate that has **no build
 //! script and no Windows resource**, so both shells can link it freely.
 //!
@@ -13,7 +13,7 @@
 //! [`bridge`] — ended up with two VERSION resources and died in CVTRES with CVT1100. The
 //! app links this crate instead, and the plugin keeps its icon. See `src-tauri/Cargo.toml`.
 //!
-//! ## Two owners of the same ten values
+//! ## Two owners of the same values
 //!
 //! Behind a host, the values belong to the host and [`KuParams`] is a view of them. With no
 //! host, [`Store`] owns them. [`Values`] is the plain snapshot both produce, and it is the
@@ -28,9 +28,13 @@
 
 pub mod bridge;
 pub mod license;
+pub mod activation;
+pub mod mirror;
+pub mod presets;
 pub mod session;
 pub mod values;
 
+pub use mirror::{PanelMirror, SharedMirror};
 pub use values::{PanelState, Store, Values};
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -109,7 +113,7 @@ impl Meter {
 // Parameters
 // ---------------------------------------------------------------------------
 
-/// The ten controls, in the order the panel draws them.
+/// The controls, in the order the panel draws them.
 #[derive(Params)]
 pub struct KuParams {
     /// Drive into the input transformer.
@@ -139,6 +143,10 @@ pub struct KuParams {
     /// The valve.
     #[id = "tube"]
     pub tube: IntParam,
+    /// The valve drive: how hard the gain cell's own curve is pushed. 0 % is the
+    /// clean engine exactly as it measures.
+    #[id = "valve"]
+    pub valve_drive: FloatParam,
     /// Power. Off is a true bypass.
     #[id = "power"]
     pub power: BoolParam,
@@ -173,11 +181,16 @@ impl Default for KuParams {
             )
             .with_unit(" %")
             .with_step_size(0.1),
+            // **5 ms at the fast end, matching the panel.** The manual's range is
+            // 25-70 ms; the panel offers a faster position below it because at 25 ms
+            // the floor no setting could catch a transient. A host parameter that
+            // still clamped at 25 would make the fast half of the knob do nothing in
+            // the plugin while the standalone obeyed it — the two shells must agree.
             attack: FloatParam::new(
                 "Attack",
                 50.0,
                 FloatRange::Linear {
-                    min: 25.0,
+                    min: 5.0,
                     max: 70.0,
                 },
             )
@@ -214,6 +227,16 @@ impl Default for KuParams {
                     max: (TUBES.len() - 1) as i32,
                 },
             ),
+            valve_drive: FloatParam::new(
+                "Valve Drive",
+                0.0,
+                FloatRange::Linear {
+                    min: 0.0,
+                    max: 100.0,
+                },
+            )
+            .with_unit(" %")
+            .with_step_size(0.5),
             power: BoolParam::new("Power", true),
             editor_size: Mutex::new((EDITOR_WIDTH, EDITOR_HEIGHT)),
         }
@@ -221,7 +244,7 @@ impl Default for KuParams {
 }
 
 impl KuParams {
-    /// The ten values, plain. The single place the panel protocol, the id mapping and
+    /// The values, plain. The single place the panel protocol, the id mapping and
     /// the engine translation are written; everything below delegates to it.
     pub fn snapshot(&self) -> Values {
         Values {
@@ -232,6 +255,7 @@ impl KuParams {
             link: self.link.value(),
             recovery: self.recovery.value(),
             tube: self.tube.value(),
+            valve_drive: self.valve_drive.value(),
             limit: self.limit.value(),
             sc_hp: self.sc_hp.value(),
             power: self.power.value(),

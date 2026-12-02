@@ -19,7 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::values::PanelState;
-use crate::{license, session, Meter};
+use crate::{license, presets, session, Meter};
 
 /// One message from the page.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -35,6 +35,10 @@ pub struct Message {
     /// Free text: a window size, or a URL to open.
     #[serde(default)]
     pub text: String,
+    /// The plate's finish, for `preset.save`: a patch carries the day/night choice
+    /// it was made in.
+    #[serde(default)]
+    pub finish: String,
     /// Registration fields.
     #[serde(default)]
     pub name: String,
@@ -60,6 +64,8 @@ pub enum Kind {
     Licence,
     /// One line for the panel's toast.
     Flash,
+    /// The patch list, as the browser draws it.
+    Presets,
     /// Nothing to say.
     None,
 }
@@ -82,15 +88,22 @@ pub struct Reply {
     /// Whether this copy is registered, for `Kind::Session` and `Kind::Licence`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub licensed: Option<bool>,
+    /// How many machines the licence covers and how many are in use, for
+    /// `Kind::Licence`. `None` until this computer has registered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub devices: Option<serde_json::Value>,
     /// Who it is registered to, for `Kind::Licence`. `None` when unregistered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub who: Option<String>,
     /// The price the reminder and the registration box quote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<String>,
-    /// One line to show, for `Kind::Flash`.
+    /// One line to show, for `Kind::Flash`, and beside a refusal for `Kind::Presets`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flash: Option<String>,
+    /// The whole patch list, for `Kind::Presets`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presets: Option<serde_json::Value>,
     /// The running version, for `Kind::Session`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -107,9 +120,11 @@ impl Reply {
             value: None,
             session: None,
             licensed: None,
+            devices: None,
             who: None,
             price: None,
             flash: None,
+            presets: None,
             version: None,
         }
     }
@@ -119,6 +134,15 @@ impl Reply {
         Self {
             kind: Kind::Flash,
             flash: Some(text.into()),
+            ..Reply::none()
+        }
+    }
+
+    /// The patch list, and optionally a line about why a save was refused.
+    pub fn presets(list: serde_json::Value) -> Self {
+        Self {
+            kind: Kind::Presets,
+            presets: Some(list),
             ..Reply::none()
         }
     }
@@ -139,10 +163,14 @@ impl Reply {
 
     /// The licence state, as the registration box shows it.
     pub fn licence(who: Option<String>) -> Self {
+        let devices = license::activation().map(|a| {
+            serde_json::json!({ "total": a.total, "used": a.used, "left": a.left, "label": a.label })
+        });
         Self {
             kind: Kind::Licence,
             licensed: Some(who.is_some()),
             who,
+            devices,
             price: Some(license::PRICE_PERSONAL.into()),
             ..Reply::none()
         }
@@ -185,15 +213,21 @@ impl Reply {
                     .unwrap_or_else(|_| "\"\"".into())
             ),
             Kind::Licence => format!(
-                "window.ku && window.ku.licensed({}, {})",
+                "window.ku && window.ku.licensed({}, {}, {})",
                 serde_json::to_string(&self.who).unwrap_or_else(|_| "null".into()),
                 serde_json::to_string(self.price.as_deref().unwrap_or(""))
-                    .unwrap_or_else(|_| "\"\"".into())
+                    .unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&self.devices).unwrap_or_else(|_| "null".into())
             ),
             Kind::Flash => format!(
                 "window.ku && window.ku.flash({})",
                 serde_json::to_string(self.flash.as_deref().unwrap_or(""))
                     .unwrap_or_else(|_| "\"\"".into())
+            ),
+            Kind::Presets => format!(
+                "window.ku && window.ku.presets({}, {})",
+                json(&self.presets),
+                serde_json::to_string(&self.flash).unwrap_or_else(|_| "null".into())
             ),
             Kind::None => String::new(),
         }
@@ -202,9 +236,22 @@ impl Reply {
 
 /// The host, abstracted so the bridge can be tested without one.
 pub trait HostSync {
-    /// Set a parameter by the panel's id, in plain units. `false` means the id is
-    /// not one the host knows.
-    fn set(&self, id: &str, value: f64) -> bool;
+    /// Set a parameter by the panel's id, in plain units. Returns the value the host
+    /// took — clamped and snapped to the parameter's own range and step — or `None`
+    /// when the id is not one the host knows.
+    ///
+    /// **Why the value comes back from here instead of being read from the
+    /// parameters.** Inside a host an edit is not applied where it is made. In VST3
+    /// the editor hands the edit to the host, and the new value reaches the parameter
+    /// only when the host passes it back in a later process block; in CLAP the edit is
+    /// queued as an output event and applied at the end of a block. Reading the
+    /// parameter in the same call as the write therefore returns the *previous*
+    /// value — the default — and the panel, which paints what the echo says, snapped
+    /// back to the default the instant the pointer lifted. The standalone app has no
+    /// host and writes into its own store synchronously, so the same panel never did
+    /// this there. Each shell now answers with what it wrote, and the panel is right
+    /// immediately.
+    fn set(&self, id: &str, value: f64) -> Option<f32>;
 
     /// Open a URL in the system browser. The shell does this, not the bridge: a
     /// page must never be able to name a file path or a shell command, so each shell
@@ -220,8 +267,12 @@ pub struct NoHost;
 
 #[cfg(test)]
 impl HostSync for NoHost {
-    fn set(&self, _id: &str, _value: f64) -> bool {
-        true
+    /// A hostless "host" that knows exactly the ids the panel knows and keeps no
+    /// state: it accepts a write only for a real control, the way both real shells do.
+    fn set(&self, id: &str, value: f64) -> Option<f32> {
+        crate::KuParams::default()
+            .get_value(id)
+            .map(|_| value as f32)
     }
 }
 
@@ -272,7 +323,9 @@ pub fn bridge(params: &dyn PanelState, meter: &Meter, host: &dyn HostSync, msg: 
             Err(e) => Reply::flash(e),
         },
         "license.unregister" => {
-            license::unregister();
+            if let Err(e) = license::unregister() {
+                return Reply::flash(e);
+            }
             session::set_licensed(false);
             Reply::licence(None)
         }
@@ -308,12 +361,15 @@ pub fn bridge(params: &dyn PanelState, meter: &Meter, host: &dyn HostSync, msg: 
             ..Reply::none()
         },
         "set" => {
-            if msg.id.is_empty() || !host.set(&msg.id, msg.value) {
+            if msg.id.is_empty() {
                 return Reply::none();
             }
-            // Echo the value the host actually took, so a clamped or stepped
-            // parameter snaps the knob to the truth instead of the page's guess.
-            match params.get_value(&msg.id) {
+            // Echo the value the host took, so a clamped or stepped parameter snaps
+            // the knob to the truth instead of the page's guess. It comes from the
+            // write itself, never from a read-back: a host applies the edit a block
+            // later, so reading the parameter here would echo the *old* value and
+            // spring the knob back to its default (see [`HostSync::set`]).
+            match host.set(&msg.id, msg.value) {
                 Some(v) => Reply {
                     kind: Kind::Value,
                     id: Some(msg.id.clone()),
@@ -323,8 +379,38 @@ pub fn bridge(params: &dyn PanelState, meter: &Meter, host: &dyn HostSync, msg: 
                 None => Reply::none(),
             }
         }
+        // ---- the patches ----------------------------------------------------
+        "preset.list" => Reply::presets(presets::all()),
+        "preset.save" => {
+            match presets::save_to(&presets::dir(), &msg.name, &msg.finish, params.to_json()) {
+                Ok(list) => {
+                    let list = presets_list(list);
+                    Reply::presets(list)
+                }
+                Err(e) => {
+                    let mut r = Reply::presets(presets::all());
+                    r.flash = Some(e);
+                    r
+                }
+            }
+        }
+        "preset.delete" => match presets::delete_to(&presets::dir(), &msg.name) {
+            Ok(list) => Reply::presets(presets_list(list)),
+            Err(e) => {
+                let mut r = Reply::presets(presets::all());
+                r.flash = Some(e);
+                r
+            }
+        },
         _ => Reply::none(),
     }
+}
+
+/// The factory patches followed by a list of the player's, as one array.
+fn presets_list(mine: Vec<presets::Patch>) -> serde_json::Value {
+    let mut all = presets::factory();
+    all.extend(mine);
+    serde_json::Value::Array(all.iter().map(|p| p.to_json()).collect())
 }
 
 #[cfg(test)]
@@ -363,7 +449,47 @@ mod tests {
         let reply = bridge(&p, &m, &NoHost, &msg("set", "thresh", 42.0));
         assert_eq!(reply.kind, Kind::Value);
         assert_eq!(reply.id.as_deref(), Some("thresh"));
+        assert_eq!(reply.value, Some(42.0));
         assert!(reply.script().contains("\"thresh\""));
+    }
+
+    /// **The knob that sprang back, in the plugin only.** A host stores a write a
+    /// block later, so the parameters still hold their old values when the reply is
+    /// built. The echo must be the value the shell reports, never a read-back of the
+    /// parameters: when it was a read-back, every echo said "default" and the panel
+    /// painted the knob back to the default the moment the pointer lifted. The
+    /// parameters here sit at their defaults on purpose.
+    #[test]
+    fn the_echo_is_the_write_not_a_stale_read_back() {
+        struct Deferred;
+        impl HostSync for Deferred {
+            fn set(&self, _id: &str, value: f64) -> Option<f32> {
+                // What a stepped parameter would keep.
+                Some((value * 2.0).round() as f32 / 2.0)
+            }
+        }
+        let p = KuParams::default();
+        assert_eq!(p.threshold.value(), 0.0, "the parameter has not moved");
+        let m = Meter::default();
+        let reply = bridge(&p, &m, &Deferred, &msg("set", "thresh", 42.4));
+        assert_eq!(reply.kind, Kind::Value);
+        assert_eq!(reply.value, Some(42.5));
+        assert!(reply.script().contains("42.5"), "{}", reply.script());
+    }
+
+    #[test]
+    fn a_refused_id_says_nothing_at_all() {
+        struct Refuse;
+        impl HostSync for Refuse {
+            fn set(&self, _id: &str, _value: f64) -> Option<f32> {
+                None
+            }
+        }
+        let p = KuParams::default();
+        let m = Meter::default();
+        let reply = bridge(&p, &m, &Refuse, &msg("set", "thresh", 10.0));
+        assert_eq!(reply.kind, Kind::None);
+        assert!(reply.script().is_empty());
     }
 
     #[test]
@@ -387,8 +513,8 @@ mod tests {
     fn a_host_that_refuses_the_id_is_honoured() {
         struct Refuse;
         impl HostSync for Refuse {
-            fn set(&self, _id: &str, _value: f64) -> bool {
-                false
+            fn set(&self, _id: &str, _value: f64) -> Option<f32> {
+                None
             }
         }
         let p = KuParams::default();
@@ -423,7 +549,12 @@ mod tests {
         let reply = bridge(&p, &m, &NoHost, &msg("session", "", 0.0));
         assert_eq!(reply.kind, Kind::Session);
         assert_eq!(reply.price.as_deref(), Some(crate::license::PRICE_PERSONAL));
-        assert!(reply.session.as_ref().unwrap().get("nagIntervalMs").is_some());
+        assert!(reply
+            .session
+            .as_ref()
+            .unwrap()
+            .get("nagIntervalMs")
+            .is_some());
         let s = reply.script();
         assert!(s.starts_with("window.ku && window.ku.session("), "{s}");
         assert!(s.contains("\"$49\""), "{s}");
@@ -441,8 +572,8 @@ mod tests {
     fn the_shell_is_asked_to_open_our_own_pages_only() {
         struct Opens;
         impl HostSync for Opens {
-            fn set(&self, _id: &str, _v: f64) -> bool {
-                true
+            fn set(&self, _id: &str, v: f64) -> Option<f32> {
+                Some(v as f32)
             }
             fn open(&self, url: &str) -> bool {
                 url.starts_with("https://variablemu.nikkoid.com")
@@ -463,6 +594,69 @@ mod tests {
         let r = bridge(&p, &m, &NoHost, &buy);
         assert_eq!(r.kind, Kind::Flash);
         assert!(r.flash.unwrap().contains(crate::license::BUY_URL));
+    }
+
+    #[test]
+    fn the_patch_list_is_handed_over_with_the_finish() {
+        let p = KuParams::default();
+        let m = Meter::default();
+        let reply = bridge(&p, &m, &NoHost, &msg("preset.list", "", 0.0));
+        assert_eq!(reply.kind, Kind::Presets);
+        let list = reply
+            .presets
+            .clone()
+            .expect("a patch reply must carry the list");
+        let arr = list.as_array().expect("the list is an array");
+        // Another test in this file saves a patch, so the list may carry more than
+        // the twenty; the twenty are always first, and always the factory's.
+        assert!(arr.len() >= 20, "twenty factory patches");
+        assert!(arr[..20].iter().all(|p| p["factory"] == true));
+        assert!(arr.iter().all(|p| p.get("finish").is_some()));
+        let script = reply.script();
+        assert!(
+            script.starts_with("window.ku && window.ku.presets("),
+            "{script}"
+        );
+        assert!(script.contains("\"finish\":\"bright\""), "{script}");
+    }
+
+    #[test]
+    fn a_saved_patch_round_trips_through_the_bridge() {
+        // The bridge resolves the patch folder itself; the test points it at a
+        // scratch folder so it never writes where the player's patches live.
+        let dir = std::env::temp_dir().join(format!("vmu-bridge-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("VMU_PRESETS_DIR", &dir);
+
+        let p = KuParams::default();
+        let m = Meter::default();
+        let mut save = msg("preset.save", "", 0.0);
+        save.name = "Bridge Test".into();
+        save.finish = "dark".into();
+        let reply = bridge(&p, &m, &NoHost, &save);
+        assert_eq!(reply.kind, Kind::Presets);
+        assert!(reply.flash.is_none(), "{:?}", reply.flash);
+        let arr = reply.presets.clone().unwrap();
+        let list = arr.as_array().unwrap();
+        assert_eq!(list.len(), 21);
+        assert_eq!(list[20]["name"], "Bridge Test");
+        assert_eq!(list[20]["finish"], "dark");
+        // It is on disk, not only in the reply.
+        assert!(presets::dir().join("patches.json").is_file());
+
+        // Cancelling out of a name that is a factory patch says so, and does not
+        // throw the list away.
+        let mut dup = save.clone();
+        dup.name = "Bus Glue".into();
+        let refused = bridge(&p, &m, &NoHost, &dup);
+        assert_eq!(refused.kind, Kind::Presets);
+        assert!(refused.flash.unwrap().contains("factory"));
+
+        let mut del = msg("preset.delete", "", 0.0);
+        del.name = "Bridge Test".into();
+        let after = bridge(&p, &m, &NoHost, &del);
+        assert_eq!(after.presets.unwrap().as_array().unwrap().len(), 20);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

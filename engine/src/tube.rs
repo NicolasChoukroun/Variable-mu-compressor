@@ -74,6 +74,14 @@ impl ValveCurve {
         }
     }
 
+    /// The standing imbalance this curve was built with. The caller needs it to take
+    /// the curve's value at a bias out again, which is how a driving bias is applied
+    /// without moving the DC.
+    #[inline]
+    pub fn asym(&self) -> f32 {
+        self.asym
+    }
+
     pub fn reset(&mut self) {
         self.x_prev = 0.0;
         self.f_prev = 0.0;

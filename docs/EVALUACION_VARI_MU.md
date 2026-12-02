@@ -1,5 +1,17 @@
 # Is it a Vari-Mu? An honest evaluation of the VARIABLE MU engine
 
+> **Status, 2026-11-23.** This document evaluates the *original JUCE processor* and the
+> first Rust rewrite of it, and it is kept as the record of why the engine was rebuilt.
+> Parts of it describe code that no longer exists. In particular, the "progressive
+> exponent" `p0`/`p1` and its wording, and the `fb_mix` blend of input level into the
+> detector, were both replaced on 2026-11-23 by a per-valve ratio schedule integrated from
+> the reference manual's published curve — the `fb_mix` blend was a workaround for a
+> linear gain law, which is what capped it at 2:1. See `engine/src/ratio.rs`, the README's
+> "Where weight comes from", and the changelog. The wider analysis below — feedback vs
+> feed-forward, the need to remove the ratio knob, odd-order dominance — still stands, and
+> the engine now meets it.
+
+
 I read `PluginProcessor.cpp` line by line, read your own measurement files in `resultados/`, and then rebuilt the core in Rust so the answer would rest on numbers instead of opinion. Everything below is measured at 48 kHz against the specifications you sent: Compress 1.5:1, Limit 4:1 rising to 20:1, attack 25–70 ms, recovery 0.2/0.4/0.6/4/8 s, under 0.1 % THD at 1 kHz, flat 20 Hz–25 kHz, fully differential.
 
 Short answer: **it is a good-sounding character compressor, but it is not a vari-mu.** It is a feed-forward soft-knee compressor with a tube-flavoured waveshaper bolted on the output. That is a legitimate design, and people have shipped hits with worse. But it means the two things that make a vari-mu sound like a vari-mu are both missing.

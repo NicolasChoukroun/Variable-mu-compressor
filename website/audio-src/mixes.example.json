@@ -1,0 +1,22 @@
+{
+  "_comment": "One entry per FULL MIX. 'settings' is what the renderer is told to do.",
+  "mixes": [
+    {
+      "file": "rock-master.wav",
+      "slug": "rock",
+      "name": "Rock",
+      "tag": "band",
+      "note": "A dense rock mix: listen to the kick and the bass on the chorus.",
+      "settings": {
+        "input_db": 2.0,
+        "compression": 0.55,
+        "attack_ms": 50,
+        "recovery_ms": 600,
+        "mode": "compress",
+        "model": 0,
+        "link": 1.0,
+        "sc_hp": true
+      }
+    }
+  ]
+}

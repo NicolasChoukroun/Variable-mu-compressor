@@ -25,7 +25,8 @@
     5. closes a running copy of the app - it holds a lock on its own exe - then copies
        the exe, the bundles and the installer into binaries\, zips the plugins, and
        writes SHA256SUMS.txt;
-    6. installs the VST3 and the CLAP for this machine (unless -NoPluginInstall).
+    6. installs the VST3 and the CLAP for this machine (unless -NoPluginInstall),
+       asking Windows for the one elevation prompt that Program Files needs.
 
   **The bundle names contain spaces**, because that is the product's name and what a
   host shows. The *downloads* use the slug (VariableMUCompressor-<v>-Windows.zip),
@@ -669,35 +670,122 @@ while ($kept.Count -gt 0 -and $kept[0] -eq '') { $kept.RemoveAt(0) }
 Write-TextFile $changelog (((@($title, '', $entry, '') + $kept) -join "`r`n") + "`r`n")
 
 # --- 7. install for this machine ---------------------------------------------
+# **Automatic, because the point of a build is to be played.** A bundle sitting in
+# binaries\ is not a plugin any host can see; the reason to build on this machine is to
+# open the DAW and listen. So the copy is part of the build, not an instruction printed
+# at the end.
+#
+# The two folders are under Program Files, and writing there needs administrator rights.
+# When the script already has them it copies; when it does not, it asks Windows for them
+# **once** - the same elevation prompt the installer shows - and copies from a short
+# helper there. Declining the prompt is not a failure: the copies stay in binaries\ and
+# the exact command is printed, so nothing depends on the answer.
+#
+# **The same paths the installer writes.** VST3\<product>\<product>.vst3, not a second
+# layout beside it: two copies of one class id is two entries in every host's list. An
+# older script copied the bundle flat into the VST3 root, so that copy is removed
+# wherever it is found.
 if (-not $NoPluginInstall) {
+  Step '=== Installing for this machine'
+
+  $commonDir = $env:CommonProgramFiles
+  if (-not $commonDir) { $commonDir = 'C:\Program Files\Common Files' }
+  $vst3Root = Join-Path $commonDir 'VST3'
+  $vst3Dir  = Join-Path $vst3Root $script:ProductName
+  $vst3Dst  = Join-Path $vst3Dir $canonVst3
+  $clapDir  = Join-Path $commonDir 'CLAP'
+  $clapDst  = Join-Path $clapDir $canonClap
+  $vst3Src  = Join-Path $binaries $canonVst3
+  $clapSrc  = Join-Path $binaries $canonClap
+  $legacyVst3 = Join-Path $vst3Root $canonVst3
+
+  # The copy itself, as a script block so the in-process and the elevated paths do the
+  # same steps in the same order. Throws on anything that stops the install.
+  $copyPlugins = {
+    param($vst3Src, $vst3Dst, $clapSrc, $clapDst, $legacy)
+    if (Test-Path -LiteralPath $legacy) { Remove-Item -LiteralPath $legacy -Recurse -Force -ErrorAction Stop }
+    $parent = Split-Path -Parent $vst3Dst
+    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    if (Test-Path -LiteralPath $vst3Dst) { Remove-Item -LiteralPath $vst3Dst -Recurse -Force -ErrorAction Stop }
+    Copy-Item -LiteralPath $vst3Src -Destination $vst3Dst -Recurse -Force -ErrorAction Stop
+    $clapParent = Split-Path -Parent $clapDst
+    New-Item -ItemType Directory -Force -Path $clapParent | Out-Null
+    Copy-Item -LiteralPath $clapSrc -Destination $clapDst -Force -ErrorAction Stop
+  }
+
   $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-  if ($isAdmin) {
-    # **The same paths the installer writes.** A development build and an installed one
-    # must not end up side by side, which would be one class id twice in the host's list.
-    Step '=== Installing for this machine'
-    $vst3Dir = "C:\Program Files\Common Files\VST3\$($script:ProductName)"
-    try {
-      if (Test-Path $vst3Dir) { Remove-Item $vst3Dir -Recurse -Force }
-      New-Item -ItemType Directory -Force -Path $vst3Dir | Out-Null
-      Copy-Item -LiteralPath (Join-Path $binaries $canonVst3) -Destination (Join-Path $vst3Dir $canonVst3) -Recurse -Force
-    } catch {
+  $installed = $false
+
+  # 1. Straight through: an elevated shell, or a machine whose folders are writable.
+  try {
+    & $copyPlugins $vst3Src $vst3Dst $clapSrc $clapDst $legacyVst3
+    $installed = $true
+  } catch {
+    if ($isAdmin) {
       Write-Host ''
-      Write-Host "  The VST3 could not be installed: $($_.Exception.Message)" -ForegroundColor Yellow
-      Write-Host '  A host (DAW) probably has it open. Close the host, or copy' -ForegroundColor Yellow
-      Write-Host "  binaries\$canonVst3 into C:\Program Files\Common Files\VST3\ yourself." -ForegroundColor Yellow
-      $vst3Dir = $null
+      Write-Host "  The plug-ins could not be installed: $($_.Exception.Message)" -ForegroundColor Yellow
+      Write-Host '  A host (DAW) probably has them open. Close the host and run the build again,' -ForegroundColor Yellow
+      Write-Host "  or copy binaries\$canonVst3 into $vst3Dir yourself." -ForegroundColor Yellow
     }
+  }
 
-    $clapDir = 'C:\Program Files\Common Files\CLAP'
-    New-Item -ItemType Directory -Force -Path $clapDir | Out-Null
-    Copy-Item -LiteralPath (Join-Path $binaries $canonClap) -Destination (Join-Path $clapDir $canonClap) -Force
+  # 2. Not elevated: ask Windows once, through the same prompt the installer shows.
+  if (-not $installed -and -not $isAdmin) {
+    $helper = Join-Path $env:TEMP 'variablemu-install-plugins.ps1'
+    $q = { param($p) "'" + $p.Replace("'", "''") + "'" }
+    $lines = @(
+      '$ErrorActionPreference = ''Stop''',
+      ('$legacy = ' + (& $q $legacyVst3)),
+      ('$vst3Dst = ' + (& $q $vst3Dst)),
+      ('$vst3Src = ' + (& $q $vst3Src)),
+      ('$clapDst = ' + (& $q $clapDst)),
+      ('$clapSrc = ' + (& $q $clapSrc)),
+      'if (Test-Path -LiteralPath $legacy) { Remove-Item -LiteralPath $legacy -Recurse -Force }',
+      '$parent = Split-Path -Parent $vst3Dst',
+      'New-Item -ItemType Directory -Force -Path $parent | Out-Null',
+      'if (Test-Path -LiteralPath $vst3Dst) { Remove-Item -LiteralPath $vst3Dst -Recurse -Force }',
+      'Copy-Item -LiteralPath $vst3Src -Destination $vst3Dst -Recurse -Force',
+      'New-Item -ItemType Directory -Force -Path (Split-Path -Parent $clapDst) | Out-Null',
+      'Copy-Item -LiteralPath $clapSrc -Destination $clapDst -Force'
+    )
+    $wroteHelper = $true
+    try {
+      [IO.File]::WriteAllText($helper, (($lines -join "`r`n") + "`r`n"), (New-Object Text.UTF8Encoding($false)))
+    } catch {
+      $wroteHelper = $false
+    }
+    if ($wroteHelper) {
+      Write-Host '  Program Files needs administrator rights: asking Windows (one prompt)...' -ForegroundColor DarkYellow
+      try {
+        $argLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $helper + '"'
+        $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList $argLine
+        $installed = [bool]($proc -and $proc.ExitCode -eq 0)
+        if (-not $installed) {
+          Write-Host '  The elevated copy did not finish. The bundles are still in binaries\ to place by hand.' -ForegroundColor Yellow
+        }
+      } catch {
+        Write-Host ''
+        Write-Host '  Not installed: the administrator prompt was declined or could not be shown.' -ForegroundColor Yellow
+        Write-Host "  To install: copy binaries\$canonVst3 into $vst3Dir," -ForegroundColor Yellow
+        Write-Host "  and binaries\$canonClap into $clapDir." -ForegroundColor Yellow
+      } finally {
+        try { Remove-Item -LiteralPath $helper -Force -ErrorAction SilentlyContinue } catch { }
+      }
+    } else {
+      Write-Host '  Not installed: no temporary folder to write the elevated helper to.' -ForegroundColor Yellow
+      Write-Host "  To install: copy binaries\$canonVst3 into $vst3Dir," -ForegroundColor Yellow
+      Write-Host "  and binaries\$canonClap into $clapDir." -ForegroundColor Yellow
+    }
+  }
 
-    if ($vst3Dir) { Write-Host "  $vst3Dir\$canonVst3" -ForegroundColor Green }
-    Write-Host "  $clapDir\$canonClap" -ForegroundColor Green
-  } else {
-    Write-Host ''
-    Write-Host '  Not elevated: the VST3 was not installed. Run this script as administrator,' -ForegroundColor Yellow
-    Write-Host "  or copy binaries\$canonVst3 into C:\Program Files\Common Files\VST3\ yourself." -ForegroundColor Yellow
+  if ($installed) {
+    if (Test-Path -LiteralPath (Join-Path $vst3Dst 'Contents\x86_64-win')) {
+      Write-Host "  VST3  $vst3Dst" -ForegroundColor Green
+    } else {
+      Write-Host "  VST3  $vst3Dst  (copied, but the module was not where expected)" -ForegroundColor Yellow
+    }
+    Write-Host "  CLAP  $clapDst" -ForegroundColor Green
+    Write-Host '  The next time a host scans its plug-in folders it will find this build.' -ForegroundColor Green
   }
 }
 

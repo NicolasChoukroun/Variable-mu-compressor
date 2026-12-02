@@ -69,13 +69,14 @@ The parameter set I would ship, matching the front panel you sent:
 |---|---|---|
 | `input` | −12 to +12 dB | drive into the transformer; continuous |
 | `threshold` | 0 to 100 % | mapped to the threshold sweep; MIN is most extreme |
-| `attack` | 25 to 70 ms | 50 ms at centre |
+| `attack` | 5 to 70 ms | 50 ms at centre; the 5 ms floor is what catches a peak |
 | `recovery` | 5 steps | 0.2 / 0.4 / 0.6 / 4 / 8 s |
 | `mode` | Compress / Limit | knee and loop gain |
 | `link` | 0 to 100 % | DC control voltage combined, not audio |
 | `hp_sc` | off / 100 Hz | side-chain only; audio path untouched |
 | `output` | −12 to +24 dB | T-pad after the output transformer |
 | `tube` | 5 models | 6386U, 6BA6, 6BC8, 6K7, 6SK7 |
+| `valve` | 0 to 100 % | valve drive: the gain cell's own curve, off-balance pair; 0 % is the measured engine |
 | `power` | on / off | true bypass with matched delay |
 
 Note what is absent: there is no ratio control, because a vari-mu does not have one. That is not a limitation to apologise for; it is the identity of the product.

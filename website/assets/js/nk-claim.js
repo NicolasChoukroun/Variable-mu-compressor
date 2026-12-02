@@ -52,7 +52,7 @@
       credentials: 'same-origin'
     }).then(function (r) {
       return r.json().catch(function () {
-        throw new Error('The shop answered ' + r.status + ' instead of a confirmation. Write to contact@nikkoid.com.');
+        throw new Error('The shop answered ' + r.status + ' instead of a confirmation. Please try again in a moment.');
       });
     }).then(function (j) {
       if (!j || j.ok !== true) throw new Error((j && j.error) ? j.error : 'The claim was refused.');

@@ -120,7 +120,11 @@ fn open_stream(
                 // is process-wide and read once per block; the ramp is what keeps
                 // the reminder from clicking on or off. The needle keeps moving, so
                 // a customer can see the unit is working while it is muted.
-                let target = if variablemu_core::session::muted() { 0.0 } else { 1.0 };
+                let target = if variablemu_core::session::muted() {
+                    0.0
+                } else {
+                    1.0
+                };
                 if (mute_gain - target).abs() > f32::EPSILON {
                     mute_gain = if target > mute_gain {
                         (mute_gain + mute_step).min(target)

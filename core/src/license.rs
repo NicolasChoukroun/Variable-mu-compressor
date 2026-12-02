@@ -35,10 +35,13 @@ include!("license_revoked.rs");
 /// Where the Buy button and the reminder send a customer.
 pub const BUY_URL: &str = "https://variablemu.nikkoid.com/buy.html";
 
+/// The id the licence server knows this product by (license_manager/src/apps.rs).
+pub const APP: &str = "variablemu";
+
 /// The hosts the panel may ask a shell to open. **https only, exact host.**
 ///
 /// A URL from the page is data, and handing any string to the system opener is how a
-/// page opens a file path or a shell payload. The download page, the changelog, the
+/// page opens a file path or a shell payload. The download block, the changelog, the
 /// buy page and the legal pages are all on the product's own site, so one host is
 /// enough.
 pub fn open_url_allowed(url: &str) -> bool {
@@ -114,7 +117,10 @@ impl License {
 }
 
 pub fn normalize(s: &str) -> String {
-    s.split_ascii_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase()
+    s.split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
 }
 
 pub fn message(kind: Kind, seats: u16, name: &str, email: &str) -> Vec<u8> {
@@ -174,23 +180,41 @@ pub fn parse_key(key: &str) -> Option<(Kind, u16, [u8; 64])> {
 /// Short fingerprint of a key (its signature), used for the list of blocked keys.
 pub fn fingerprint(sig: &[u8; 64]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(sig)[..12].iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(sig)[..12]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Check name + e-mail + key against a public key.
-pub fn verify_with(public_key: &[u8; 32], name: &str, email: &str, key: &str) -> Result<License, &'static str> {
+pub fn verify_with(
+    public_key: &[u8; 32],
+    name: &str,
+    email: &str,
+    key: &str,
+) -> Result<License, &'static str> {
     use ed25519_dalek::{Signature, VerifyingKey};
     if normalize(name).is_empty() || normalize(email).is_empty() {
         return Err("Please enter your name and your e-mail address.");
     }
-    let (kind, seats, sig) = parse_key(key).ok_or("This licence key is not valid (check that it was copied completely).")?;
-    let vk = VerifyingKey::from_bytes(public_key).map_err(|_| "Internal error: invalid public key.")?;
-    vk.verify_strict(&message(kind, seats, name, email), &Signature::from_bytes(&sig))
-        .map_err(|_| "Name, e-mail address and licence key do not match.")?;
+    let (kind, seats, sig) = parse_key(key)
+        .ok_or("This licence key is not valid (check that it was copied completely).")?;
+    let vk =
+        VerifyingKey::from_bytes(public_key).map_err(|_| "Internal error: invalid public key.")?;
+    vk.verify_strict(
+        &message(kind, seats, name, email),
+        &Signature::from_bytes(&sig),
+    )
+    .map_err(|_| "Name, e-mail address and licence key do not match.")?;
     if REVOKED.contains(&fingerprint(&sig).as_str()) {
         return Err("This licence key has been blocked. Please contact us.");
     }
-    Ok(License { name: name.split_ascii_whitespace().collect::<Vec<_>>().join(" "), email: normalize(email), kind, seats })
+    Ok(License {
+        name: name.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+        email: normalize(email),
+        kind,
+        seats,
+    })
 }
 
 /// Check name + e-mail + key against the public key built into this application.
@@ -233,7 +257,9 @@ pub fn exe_key_path() -> Option<PathBuf> {
     if std::env::var_os("VARIABLEMU_LICENSE_FILE").is_some() {
         return None; // tests: only the explicit file
     }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("variablemu.key")))
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("variablemu.key")))
 }
 
 pub fn file_text(name: &str, email: &str, key: &str) -> String {
@@ -247,7 +273,10 @@ pub fn file_text(name: &str, email: &str, key: &str) -> String {
 
 /// Read a licence file (`name=`, `email=`, `key=` lines).
 pub fn read_file_fields(text: &str) -> Option<(String, String, String)> {
-    let get = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_string()));
+    let get = |k: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_string()))
+    };
     Some((get("name=")?, get("email=")?, get("key=")?))
 }
 
@@ -259,25 +288,96 @@ fn read_file(p: &std::path::Path) -> Option<License> {
 
 /// The valid licence installed on this machine, if any.
 pub fn current() -> Option<License> {
-    [exe_key_path(), user_license_path()].into_iter().flatten().find_map(|p| read_file(&p))
+    [exe_key_path(), user_license_path()]
+        .into_iter()
+        .flatten()
+        .find_map(|p| read_file(&p))
 }
 
-/// Verify and store a licence for this user.
+/// The folder the activation lives in: the one holding `license.txt`.
+///
+/// Taken from the licence path, not from `config_dir()`, so a portable build
+/// (a licence kept beside the program) and the test override both put
+/// `activation.txt` next to the licence it belongs to.
+fn licence_dir() -> Option<PathBuf> {
+    user_license_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+/// Where the licence currently in force was read from, with its raw fields.
+///
+/// The per-user file wins over the company file next to the program, exactly as
+/// in `current()`, so unregistering frees the slot that is actually being used.
+fn source() -> Option<(PathBuf, String, String, String)> {
+    for p in [exe_key_path(), user_license_path()].into_iter().flatten() {
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let Some((name, email, key)) = read_file_fields(&text) else { continue };
+        if verify(&name, &email, &key).is_ok() {
+            return Some((p, name, email, key));
+        }
+    }
+    None
+}
+
+/// Register this machine: check the key, take a device slot on the licence
+/// server, then store the licence.
+///
+/// **The order matters.** The slot is taken first, so a registration the server
+/// refuses (no slot left, blocked licence) leaves nothing on disk and the
+/// customer sees the reason instead of a half-registered copy. This is the one
+/// step that needs the internet; using the product afterwards does not.
 pub fn register(name: &str, email: &str, key: &str) -> Result<License, String> {
     let lic = verify(name, email, key).map_err(|e| e.to_string())?;
     let path = user_license_path().ok_or("Cannot find a folder to store the licence.")?;
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("Cannot store the licence: {e}"))?;
-    }
+    let dir = path.parent().ok_or("Cannot find a folder to store the licence.")?;
+    crate::activation::activate(dir, APP, name, email, key)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot store the licence: {e}"))?;
     std::fs::write(&path, file_text(name, email, key)).map_err(|e| format!("Cannot store the licence: {e}"))?;
     Ok(lic)
 }
 
-/// Remove the per-user licence.
-pub fn unregister() -> bool {
-    user_license_path().map(|p| std::fs::remove_file(p).is_ok()).unwrap_or(false)
+/// Give this machine's device slot back and remove the licence.
+///
+/// Needs the internet: a slot freed offline could be reclaimed by the same
+/// machine and never really given up. Nothing is removed when the server cannot
+/// be reached — the customer is told to try again when connected.
+pub fn unregister() -> Result<(), String> {
+    let dir = licence_dir();
+    if let Some((_, name, email, key)) = source() {
+        // the activation always lives beside the licence file in the config folder,
+        // even when the licence itself came from a company file next to the program
+        if let Some(d) = &dir {
+            crate::activation::release(d, APP, &name, &email, &key)?;
+        }
+    } else if let Some(d) = &dir {
+        crate::activation::remove(d);
+    }
+    // the company file next to the program is not ours to delete
+    if let Some(p) = user_license_path() {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(())
 }
 
+/// Activate this machine for a licence that is already on disk (a company
+/// `.key` file copied next to the program needs a slot too).
+pub fn activate_this_machine() -> Result<crate::activation::Activation, String> {
+    let dir = licence_dir().ok_or("Cannot find a folder to store the activation.")?;
+    let (_, name, email, key) = source().ok_or("There is no licence on this computer to activate.")?;
+    crate::activation::activate(&dir, APP, &name, &email, &key)
+}
+
+/// The numbers shown in the Info box, or None when this machine has not
+/// registered yet.
+pub fn activation() -> Option<crate::activation::Activation> {
+    licence_dir().and_then(|d| crate::activation::load(&d, APP))
+}
+
+/// Ask the licence server for the current numbers (needs the internet).
+pub fn refresh_devices() -> Result<crate::activation::Activation, String> {
+    let dir = licence_dir().ok_or("Cannot find a folder to store the activation.")?;
+    let (_, name, email, key) = source().ok_or("There is no licence on this computer.")?;
+    crate::activation::refresh(&dir, APP, &name, &email, &key)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,15 +407,31 @@ mod tests {
         if bits > 0 {
             out.push(ALPHABET[((acc << (5 - bits)) & 31) as usize] as char);
         }
-        let groups: Vec<String> = out.as_bytes().chunks(5).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
+        let groups: Vec<String> = out
+            .as_bytes()
+            .chunks(5)
+            .map(|c| String::from_utf8_lossy(c).into_owned())
+            .collect();
         format!("{PREFIX}-{}", groups.join("-"))
     }
 
     #[test]
     fn keys_verify_and_reject() {
-        let (key, pk) = sign([7u8; 32], Kind::Company, 25, "Jane  Doe", "Jane@Example.com");
+        let (key, pk) = sign(
+            [7u8; 32],
+            Kind::Company,
+            25,
+            "Jane  Doe",
+            "Jane@Example.com",
+        );
         assert!(key.starts_with("VMU1-"));
-        let l = verify_with(&pk, " jane doe ", "jane@example.COM", &key.to_lowercase().replace('-', " ")).unwrap();
+        let l = verify_with(
+            &pk,
+            " jane doe ",
+            "jane@example.COM",
+            &key.to_lowercase().replace('-', " "),
+        )
+        .unwrap();
         assert_eq!((l.kind, l.seats), (Kind::Company, 25));
         assert!(verify_with(&pk, "Jane Doex", "jane@example.com", &key).is_err());
         assert!(verify_with(&pk, "Jane Doe", "other@example.com", &key).is_err());
@@ -325,14 +441,32 @@ mod tests {
         assert!(parse_key(&key.replacen("VMU1", "MGC1", 1)).is_none());
     }
 
+    /// **A build must not ship the placeholder key.** Until the manager wrote this
+    /// product's key, every key was refused with "built without its licence key" —
+    /// correct, but it meant the product could not sell. The key was written on
+    /// 2026-12-01; this fails if it is ever put back to all zeros by accident.
     #[test]
-    fn a_build_with_the_placeholder_key_refuses_everything() {
-        // Until the licence manager writes this product's own public key, no key can
-        // be checked; the message must say that rather than blaming the customer.
-        if PUBLIC_KEY.iter().all(|&b| b == 0) {
-            let e = verify("Jane", "jane@example.com", "VMU1-00000").unwrap_err();
-            assert!(e.contains("built without its licence key"), "{e}");
-        }
+    fn the_build_carries_a_real_key() {
+        assert!(
+            !PUBLIC_KEY.iter().all(|&b| b == 0),
+            "the all-zero placeholder key: no licence can be checked with this build"
+        );
+    }
+
+    /// A key actually issued with this product's private key must verify against the
+    /// public key compiled into the app. It locks the algorithm (message layout,
+    /// normalisation, base32) to the key pair that ships, the way the same vector
+    /// does in Nikkomander and Nikkosynth.
+    #[test]
+    fn key_matches_reference_vector() {
+        let key = "VMU1-04003-CF4VD-3MF5P-D8R1Y-2GPDJ-VR32D-WP4DR-9KTKZ-W0P5A-JQMHB-6CS0V-GC72V-B9JD2-CX75H-AYDFC-YJEPC-8RJZ1-EZGCR-YG1HE-D5W58-WZDJS-R30";
+        let l = verify("Test Customer", "test@example.com", key).unwrap();
+        assert_eq!((l.kind, l.seats), (Kind::Personal, 1));
+        // the same three bindings as everywhere else: name, address, and the key itself
+        assert!(verify("Test Customerx", "test@example.com", key).is_err());
+        assert!(verify("Test Customer", "other@example.com", key).is_err());
+        // a key for another product is not ours, even with the right name
+        assert!(verify("Test Customer", "test@example.com", &key.replacen("VMU1", "NVK1", 1)).is_err());
     }
 
     #[test]
@@ -348,7 +482,9 @@ mod tests {
     #[test]
     fn only_our_own_site_may_be_opened() {
         assert!(open_url_allowed("https://variablemu.nikkoid.com"));
-        assert!(open_url_allowed("https://variablemu.nikkoid.com/downloads.html?from=update"));
+        assert!(open_url_allowed(
+            "https://variablemu.nikkoid.com/?from=update#downloads"
+        ));
         assert!(open_url_allowed("https://VARIABLEMU.NIKKOID.COM/buy.html"));
         for bad in [
             "http://variablemu.nikkoid.com",
@@ -367,7 +503,10 @@ mod tests {
     fn a_stored_file_round_trips() {
         let text = file_text("Jane Doe", "jane@example.com", "VMU1-ABCDE-FGHJK");
         let (n, e, k) = read_file_fields(&text).unwrap();
-        assert_eq!((n.as_str(), e.as_str(), k.as_str()), ("Jane Doe", "jane@example.com", "VMU1-ABCDE-FGHJK"));
+        assert_eq!(
+            (n.as_str(), e.as_str(), k.as_str()),
+            ("Jane Doe", "jane@example.com", "VMU1-ABCDE-FGHJK")
+        );
         // a key typed with spaces or line breaks is stored without them
         let spaced = file_text("Jane", "jane@example.com", "VMU1-ABCDE FGHJK\nLMNPQ");
         assert!(spaced.contains("key=VMU1-ABCDEFGHJKLMNPQ\r\n"), "{spaced}");

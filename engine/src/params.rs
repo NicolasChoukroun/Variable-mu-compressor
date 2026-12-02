@@ -34,7 +34,8 @@ pub struct Params {
     pub input_db: f32,
     /// The threshold sweep, 0…1. `0.0` means the compressor cannot engage.
     pub compression: f32,
-    /// Attack, milliseconds. Range 25…70.
+    /// Attack, milliseconds. Range 5…70: the manual's 25–70 plus a faster position
+    /// the panel offers below it.
     pub attack_ms: f32,
     /// Recovery, milliseconds. The panel offers 200, 400, 600, 4000 and 8000.
     pub recovery_ms: f32,
@@ -48,6 +49,10 @@ pub struct Params {
     pub output_db: f32,
     /// Which valve.
     pub model: usize,
+    /// The valve drive, 0…1. `0.0` is the clean engine exactly as it measures: no
+    /// extra curvature, no bias, no drift. Turning it up pushes the gain cell's own
+    /// curve until the valve is audibly saturating.
+    pub valve_drive: f32,
     /// The front panel's power switch. `false` must be a true bypass.
     pub power: bool,
 }
@@ -65,6 +70,7 @@ impl Default for Params {
             sc_hp: true,
             output_db: 0.0,
             model: crate::model::DEFAULT_MODEL,
+            valve_drive: 0.0,
             power: true,
         }
     }
@@ -97,6 +103,7 @@ impl Params {
             sc_hp: self.sc_hp,
             output_db: clamp(self.output_db, -24.0, 36.0, 0.0),
             model: self.model.min(crate::model::MODELS.len() - 1),
+            valve_drive: clamp(self.valve_drive, 0.0, 1.0, 0.0),
             power: self.power,
         }
     }

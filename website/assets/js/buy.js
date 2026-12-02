@@ -153,7 +153,7 @@
           'blockchain and send your licence key to ' + o.email + ' as soon as it settles. ' +
           'Keep this reference: it is also in the confirmation e-mail.', true);
       }).catch(function (e) {
-        say(out, (e && e.message) || 'The claim could not be sent. Write to contact@nikkoid.com with your transaction id.', false);
+        say(out, (e && e.message) || 'The claim could not be sent. Send the contact form with your transaction id and it will be found.', false);
       }).then(function () { btn.removeAttribute('aria-busy'); });
     });
   }

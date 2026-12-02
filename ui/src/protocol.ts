@@ -15,7 +15,17 @@ export type ParamId =
   | 'schp'
   | 'output'
   | 'tube'
+  | 'valve'
   | 'power';
+
+/** One patch, as the host keeps it. */
+export interface Patch {
+  name: string;
+  /** `bright` or `dark`: a patch carries the finish it was made in. */
+  finish: string;
+  factory: boolean;
+  params: Record<string, number | boolean | string[] | number[]>;
+}
 
 /** The state the engine sends on `ready` and after a host change. */
 export interface ParamState {
@@ -28,6 +38,8 @@ export interface ParamState {
   schp: boolean;
   output: number;
   tube: number;
+  /** The valve drive, 0-100 %. */
+  valve: number;
   power: boolean;
   /** The five valve names, in selector order. */
   tubes: string[];
@@ -59,9 +71,19 @@ export interface Outgoing {
   name?: string;
   email?: string;
   key?: string;
+  /** The finish a patch was made in, for `preset.save`. */
+  finish?: string;
 }
 
 /** The session, as the host reports it. */
+/** Three computers per seat; the numbers the licence server gave at registration. */
+export interface Devices {
+  total: number;
+  used: number;
+  left: number;
+  label?: string;
+}
+
 export interface SessionInfo {
   updateChecked: boolean;
   nagElapsedMs: number;
@@ -70,7 +92,7 @@ export interface SessionInfo {
 
 /** What the engine answers with. Mirrors `Reply` in the plugin's bridge.rs. */
 export interface Reply {
-  kind: 'state' | 'value' | 'meter' | 'session' | 'licence' | 'flash' | 'none';
+  kind: 'state' | 'value' | 'meter' | 'session' | 'licence' | 'flash' | 'presets' | 'none';
   params?: ParamState;
   meter?: MeterState;
   id?: ParamId;
@@ -78,9 +100,13 @@ export interface Reply {
   session?: SessionInfo;
   licensed?: boolean;
   who?: string | null;
+  /** how many machines the licence covers, for `kind: 'licence'` */
+  devices?: Devices | null;
   price?: string;
   flash?: string;
   version?: string;
+  /** The whole patch list, for `kind: 'presets'`. */
+  presets?: Patch[];
 }
 
 /** Apply a structured reply from the app's bridge.
@@ -105,12 +131,29 @@ export function applyReply(reply: Reply | null | undefined): void {
       }
       break;
     case 'licence':
-      window.ku.licensed(reply.who ?? null, reply.price ?? '');
+      window.ku.licensed(reply.who ?? null, reply.price ?? '', reply.devices ?? null);
       break;
     case 'flash':
       window.ku.flash(reply.flash ?? '');
       break;
+    case 'presets':
+      window.ku.presets(reply.presets ?? [], reply.flash ?? null);
+      break;
   }
+}
+
+/** The patch browser: the twenty factory settings and the player's own. */
+export function listPresets(): void {
+  send({ cmd: 'preset.list' });
+}
+
+/** Save the panel's current state under a name, with the finish it is wearing. */
+export function savePreset(name: string, finish: string): void {
+  send({ cmd: 'preset.save', name, finish });
+}
+
+export function deletePreset(name: string): void {
+  send({ cmd: 'preset.delete', name });
 }
 
 /** The session: the reminder's clock and whether the update check has run. */

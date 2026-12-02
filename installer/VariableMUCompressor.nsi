@@ -27,13 +27,13 @@
 ; script before a single line of it runs. The defaults below still matter: the version
 ; bump rewrites the VERSION line, so a hand-run makensis gets the right number.
 !ifndef VERSION
-  !define VERSION "0.1.8"
+  !define VERSION "0.1.22"
 !endif
 !ifndef BUILD
   !define BUILD "1"
 !endif
 !ifndef APPVER
-  !define APPVER "0.1.8.0"
+  !define APPVER "0.1.22.0"
 !endif
 !ifndef STAGE
   !define STAGE "..\binaries"

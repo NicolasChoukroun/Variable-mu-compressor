@@ -12,7 +12,10 @@ $FtpUser = 'user'
 $FtpPass = 'password'
 
 # The web root of THIS product, relative to the host's root - the folder that holds
-# index.html after an upload. The server lays the sites out as /http/<domain>:
-#     /http/nikkoid.com
-#     /http/variablemu.nikkoid.com
-$FtpBasePath = '/http/variablemu.nikkoid.com'
+# index.html after an upload. It is the folder named after the domain, at the top of
+# the account:
+#     /variablemu.nikkoid.com
+#     /NikVerb.nikkoid.com
+# **Not** /http/<domain>/: that older folder sits on the same account and is not served,
+# so an upload there succeeds and the site stays empty.
+$FtpBasePath = '/variablemu.nikkoid.com'

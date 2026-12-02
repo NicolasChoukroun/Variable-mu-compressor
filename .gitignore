@@ -41,3 +41,12 @@ ftp-config.ps1
 
 # vite
 vite.config.ts.timestamp-*
+
+# The "hear it" sources and renders. The mixes are the owner's material and the mp3s are
+# generated; neither belongs in the repository, and both are produced again by
+# `python scripts/render_audio.py`.
+website/audio-src/*
+!website/audio-src/README.txt
+!website/audio-src/mixes.example.json
+website/assets/audio/*
+!website/assets/audio/index.json

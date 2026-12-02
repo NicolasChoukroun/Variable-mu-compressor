@@ -60,10 +60,43 @@ const stylesheet = read(join(ui, 'src', 'panel.css'), 'the panel stylesheet');
 const { css, inlined } = inlineCssUrls(stylesheet, join(ui, 'src'));
 const js = read(join(ui, 'dist', 'panel.js'), 'the compiled panel script');
 
+// **The plate's geometry is not a theme.** `--panel-w`, `--panel-h` and `--bay-w`
+// size the instrument and must be declared on `:root`, where both finishes see them.
+// They were once left at the tail of `:root` while a `[data-theme]` block was added
+// above them: that block swallowed them, and the bright plate — the finish without
+// the block — lost its size and was laid out by its content. Nothing errored; the
+// panel simply rendered wrong. So the build checks it.
+{
+  // Comments first: a comment above a rule is part of the text the block regex would
+  // capture as its selector.
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const geometry = ['--panel-w', '--panel-h', '--bay-w'];
+  const missing = geometry.filter((name) => {
+    const declared = [...plain.matchAll(/([^{}]*)\{([^{}]*)\}/g)].some(([, selector, body]) => {
+      const selectors = selector.split(',').map((s) => s.trim());
+      return body.includes(`${name}:`) && selectors.includes(':root');
+    });
+    return !declared;
+  });
+  if (missing.length) {
+    console.error(`assemble_ui: ${missing.join(', ')} must be declared on :root — geometry is not a theme`);
+    process.exit(1);
+  }
+}
+
+// **Comments do not ship.** The stylesheet's comments are the reasoning behind each
+// rule: which bug a declaration fixes, which trap was hit. That is engineering, not
+// product — and the page is served to the customer's machine, where View Source shows
+// it. The sources keep their comments; the assembled page carries the rules alone.
+//
+// A CSS comment cannot contain `*/`, so this is a plain scan and not a parse. The
+// compiled script is built with `--minify` for the same reason; see ui/package.json.
+const shippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\n{3,}/g, '\n\n');
+
 // The page's own shell: same markup the app loads, with the two external
 // references replaced by their contents and the paths made relative-safe.
 let page = html
-  .replace(/^.*<link rel="stylesheet"[^>]*>.*$/m, `<style>\n${css}\n</style>`)
+  .replace(/^.*<link rel="stylesheet"[^>]*>.*$/m, `<style>\n${shippedCss}\n</style>`)
   .replace(/^.*<script src="[^"]*"><\/script>.*$/m, `<script>\n${js}\n</script>`);
 
 if (page.includes('<link rel="stylesheet"') || page.includes('<script src=')) {
@@ -102,7 +135,7 @@ for (const out of targets) {
     continue;
   }
   writeFileSync(out, page, 'utf8');
-  console.log(`assemble_ui: wrote ${out} (${kb(page.length)}: css ${kb(css.length)}, js ${kb(js.length)})`);
+  console.log(`assemble_ui: wrote ${out} (${kb(page.length)}: css ${kb(shippedCss.length)}, js ${kb(js.length)})`);
 }
 
 if (inlined) {

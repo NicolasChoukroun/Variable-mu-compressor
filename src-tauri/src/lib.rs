@@ -6,7 +6,7 @@
 //! ## The one thing that differs from the plugin
 //!
 //! A plugin's parameters are owned by the host, and nih-plug only lets a host write
-//! them. Here there is no host, so the app keeps the ten values itself in one
+//! them. Here there is no host, so the app keeps the values itself in one
 //! [`Store`]: the panel writes through the bridge, the audio thread reads once per
 //! block. There is no second copy and no document, so the class of bug where the
 //! panel and the engine disagree cannot arise.
@@ -45,7 +45,7 @@ pub struct App {
 struct AppHost<'a>(&'a Store);
 
 impl HostSync for AppHost<'_> {
-    fn set(&self, id: &str, value: f64) -> bool {
+    fn set(&self, id: &str, value: f64) -> Option<f32> {
         self.0.set_value(id, value)
     }
 

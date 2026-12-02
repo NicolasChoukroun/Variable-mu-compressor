@@ -102,7 +102,7 @@
           ? 'Something in the form is not complete. Check the fields and send again.'
           : m === 'rate'
             ? 'Too many messages from this address in the last quarter of an hour. Try again later.'
-            : 'The message could not be sent. Write to contact@nikkoid.com instead.');
+            : 'The message could not be sent. Please try again in a moment.');
       })
       .then(function () {
         btn.disabled = false;

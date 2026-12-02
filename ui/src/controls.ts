@@ -78,14 +78,18 @@ export const CONTROLS: ControlSpec[] = [
     id: 'attack',
     label: 'Attack',
     kind: 'knob',
-    min: 25,
+    // **5 ms at the fast end.** The old floor of 25 ms never caught a drum hit: the
+    // transient that sets a master's peak passed at full level, so the unit could not
+    // gain loudness — measured at 120 settings, not one came out louder than bypass.
+    // 5 ms holds the peak; 70 ms still lets a transient through, which is the sound
+    // people reach for on a mix bus.
+    min: 5,
     max: 70,
     reset: 50,
     unit: ' ms',
     decimals: 0,
-    zeroAt: 25 / 45,
-    marks: [{ at: 25, label: "25" }, { at: 40, label: "40" }, { at: 55, label: "55" }, { at: 70, label: "70" }],
-    hint: 'How fast the control voltage rises. Slower lets transients through.',
+    marks: [{ at: 5, label: "5" }, { at: 20, label: "20" }, { at: 40, label: "40" }, { at: 55, label: "55" }, { at: 70, label: "70" }],
+    hint: 'How fast the control voltage rises. Fast holds the peaks and lets the level come up behind them; slow lets transients through.',
   },
   {
     id: 'recovery',
@@ -113,7 +117,39 @@ export const CONTROLS: ControlSpec[] = [
     marks: [{ at: 0, label: "1" }, { at: 1, label: "2" }, { at: 2, label: "3" }, { at: 3, label: "4" }, { at: 4, label: "5" }],
     hint: 'The valve. It changes the curve, the knee, the timing and the character.',
   },
+  // **The valve drive.** Not a clean/dirty switch: an amount. It works on the gain
+  // cell itself, pushing the curve harder and taking the pair off balance, so what
+  // it adds is the valve's own distortion rather than a fuzz box in parallel. At
+  // 0 % the engine is exactly the measured one.
+  {
+    id: 'valve',
+    label: 'Valve Drive',
+    kind: 'knob',
+    min: 0,
+    max: 100,
+    reset: 0,
+    unit: ' %',
+    decimals: 0,
+    marks: [{ at: 0, label: "0" }, { at: 25, label: "25" }, { at: 50, label: "50" }, { at: 75, label: "75" }, { at: 100, label: "100" }],
+    hint: 'Pushes the valve itself into saturation. Each valve distorts differently, and the two channels never in step. 0 % is the clean engine.',
+  },
 ];
+
+/** Where each control sits in the bank: `[column, row]`, both 1-based.
+ *
+ * The bank is three by three with the valve window in the middle two cells, so the
+ * signal reads down the left (in, compression, attack) and up the right (output,
+ * recovery, drive) with the valve — the thing doing the work — between them.
+ */
+export const GRID: Partial<Record<ParamId, [number, number]>> = {
+  input: [1, 1],
+  output: [3, 1],
+  thresh: [1, 2],
+  recovery: [3, 2],
+  attack: [1, 3],
+  tube: [2, 3],
+  valve: [3, 3],
+};
 
 /** The switches, which are not knobs. */
 export interface ToggleSpec {

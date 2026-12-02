@@ -79,7 +79,8 @@ if (trim((string) ($in['website'] ?? '')) !== '') {
 }
 
 if (claim_rate_limited(8, 3600)) {
-    claim_fail(429, 'Too many claims from this address in the last hour. Write to nikko@nikkoid.com if this is a mistake.');
+    // No address is published: the form is the way back.
+    claim_fail(429, 'Too many claims from this address in the last hour. Send the contact form if this is a mistake.');
 }
 
 $product = (string) $cfg['product'];
@@ -160,7 +161,7 @@ try {
     smtp_send((array) ($cfg['mail'] ?? []), (string) ($cfg['mail']['to'] ?? 'nikko@nikkoid.com'), $subject, $body, $email);
 } catch (Throwable $e) {
     error_log('claim.php: ' . $e->getMessage());
-    claim_fail(502, 'The claim could not be e-mailed. Please write to nikko@nikkoid.com with your transaction id: ' . $txid);
+    claim_fail(502, 'The claim could not be e-mailed. Send the contact form with this transaction id and it will be found: ' . $txid);
 }
 
 header('Content-Type: application/json; charset=utf-8');

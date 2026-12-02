@@ -7,13 +7,14 @@ honest boundary between that and a release, in the order the work should be done
 
 Built and tested on Linux x64 with rustc 1.99, from the repository root:
 
-- `cargo test --release` — 32 tests pass, zero clippy warnings across
+- `cargo test --release` — 85 tests pass, zero clippy warnings across
   `--all-targets`.
 - `cargo nih-plug bundle variablemu-plugin --release` produces a real
   `Variable MU Compressor.vst3` bundle and a real `Variable MU Compressor.clap`, each 1.2 MB, with
   `GetPluginFactory`, `ModuleEntry`, `ModuleExit` and `clap_entry` exported.
 - `tsc --noEmit` passes under `strict` with `noUncheckedIndexedAccess`; esbuild
-  produces a 22 kB IIFE bundle; the assembler inlines it into a 39 kB page.
+  produces a 54 kB IIFE bundle; the assembler inlines it, with the valve photographs
+  and the plate's textures, into a 580 kB page.
 - `python scripts/check-ps1.py` passes on all nine PowerShell scripts.
 - `python website/build.py` generates the site.
 
@@ -97,10 +98,14 @@ The measurements are in place and the relationships are locked by tests. What no
 test can tell you is whether the *amount* of character is musical. Three things to
 calibrate by ear, in this order:
 
-1. **`drive` per model.** The 6386U runs at 0.003 % THD at −18 dBFS, which is
-   cleaner than the reference unit is specified for. If the plugin sounds too clean,
-   raise it; if it starts to sound like a saturation box, it has gone too far. The
-   test allows anything under 0.1 %, so you have two orders of magnitude to explore.
+1. ~~**`drive` per model.**~~ **Done, 2026-11-23.** This was the single largest defect in
+   the instrument and it was hidden behind a specification. The models ran at 0.003 %
+   THD at −18 dBFS — 0.0009 % in practice — so the valve was a wire: turning the unit on
+   changed nothing audible, and the compressor could not gain a single decibel of
+   loudness at any setting. Drive is now 34× higher, giving 0.9 % at −18 dBFS and 5 %
+   driven, and the threshold range was moved into programme level (−1 to −26 dBFS) so the
+   gain computer stops pinning. The test now asserts a *band* rather than a ceiling:
+   audible at nominal, not a distortion box when pushed.
 2. **`fb_weight` in Limit.** Limit reaches 4.3:1 at the top of the test, not the
    20:1 the reference quotes. Closing that gap needs less output in the detector,
    which also makes the knee harder. Try it on a drum bus before changing the numbers.

@@ -1,6 +1,6 @@
 [package]
 name = "variablemu-core"
-version = "0.1.8"
+version = "0.1.22"
 edition = "2021"
 rust-version = "1.89"
 description = "Variable MU Compressor - the parameter model, the meter and the panel protocol, shared by the plugin and the app"
@@ -36,3 +36,5 @@ parking_lot = "0.12"
 # every product verifies the same way.
 ed25519-dalek = "2"
 sha2 = "0.10"
+# Device registration against license.nikkoid.com (activation.rs)
+ureq = "3"

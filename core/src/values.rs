@@ -3,7 +3,7 @@
 //! A plugin's parameters belong to its host: the only supported write is
 //! `ParamSetter` through a `GuiContext`, and the plain setter behind it
 //! (`ParamMut::set_plain_value`) is private to nih-plug. The standalone app has no host,
-//! so it keeps the ten values itself in [`Store`] — atomics, because the audio thread
+//! so it keeps the values itself in [`Store`] — atomics, because the audio thread
 //! reads them once per block and must never wait on the GUI thread — and hands the
 //! bridge a [`Values`] snapshot.
 //!
@@ -20,7 +20,7 @@ use variablemu_engine::{Mode, Params as EngineParams};
 use crate::bridge::HostSync;
 use crate::{KuParams, RECOVERIES, TUBES};
 
-/// The ten controls as plain values, whoever owns them.
+/// The controls as plain values, whoever owns them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Values {
     pub input: f32,
@@ -30,6 +30,8 @@ pub struct Values {
     pub link: f32,
     pub recovery: i32,
     pub tube: i32,
+    /// The valve drive, 0…100 %.
+    pub valve_drive: f32,
     pub limit: bool,
     pub sc_hp: bool,
     pub power: bool,
@@ -57,6 +59,7 @@ impl Values {
             "schp": self.sc_hp,
             "output": self.output,
             "tube": self.tube,
+            "valve": self.valve_drive,
             "power": self.power,
             "tubes": TUBES,
             "recoveries": RECOVERIES,
@@ -75,6 +78,7 @@ impl Values {
             "schp" => flag(self.sc_hp),
             "output" => self.output,
             "tube" => self.tube as f32,
+            "valve" => self.valve_drive,
             "power" => flag(self.power),
             _ => return None,
         })
@@ -97,6 +101,7 @@ impl Values {
             sc_hp: self.sc_hp,
             output_db: self.output,
             model: self.tube.max(0) as usize,
+            valve_drive: self.valve_drive.clamp(0.0, 100.0) * 0.01,
             power: self.power,
         }
     }
@@ -157,6 +162,7 @@ pub struct Store {
     link: AtomicU32,
     recovery: AtomicI32,
     tube: AtomicI32,
+    valve: AtomicU32,
     limit: AtomicBool,
     sc_hp: AtomicBool,
     power: AtomicBool,
@@ -182,6 +188,7 @@ impl Store {
             link: AtomicU32::new(v.link.to_bits()),
             recovery: AtomicI32::new(v.recovery),
             tube: AtomicI32::new(v.tube),
+            valve: AtomicU32::new(v.valve_drive.to_bits()),
             limit: AtomicBool::new(v.limit),
             sc_hp: AtomicBool::new(v.sc_hp),
             power: AtomicBool::new(v.power),
@@ -198,6 +205,7 @@ impl Store {
             link: f32::from_bits(self.link.load(Ordering::Relaxed)),
             recovery: self.recovery.load(Ordering::Relaxed),
             tube: self.tube.load(Ordering::Relaxed),
+            valve_drive: f32::from_bits(self.valve.load(Ordering::Relaxed)),
             limit: self.limit.load(Ordering::Relaxed),
             sc_hp: self.sc_hp.load(Ordering::Relaxed),
             power: self.power.load(Ordering::Relaxed),
@@ -210,43 +218,39 @@ impl Store {
     }
 
     /// Write one control by the panel's id, clamped and snapped exactly as a host
-    /// would store it. `false` means the id is not one the panel knows, or the value
-    /// was not a number.
-    pub fn set_value(&self, id: &str, value: f64) -> bool {
+    /// would store it, and return the value the store holds afterwards. `None` means
+    /// the id is not one the panel knows, or the value was not a number.
+    ///
+    /// The value comes back so the bridge can echo *it* rather than reading the
+    /// parameter: a plugin's host applies a write a block later, and a read-back in
+    /// the same call is the previous value (see `HostSync::set`).
+    pub fn set_value(&self, id: &str, value: f64) -> Option<f32> {
         if !value.is_finite() {
-            return false;
+            return None;
         }
         let v = value as f32;
-        match id {
-            "input" => self
-                .input
-                .store(snap(&self.defs.input, v).to_bits(), Ordering::Relaxed),
-            "thresh" => self
-                .threshold
-                .store(snap(&self.defs.threshold, v).to_bits(), Ordering::Relaxed),
-            "attack" => self
-                .attack
-                .store(snap(&self.defs.attack, v).to_bits(), Ordering::Relaxed),
-            "output" => self
-                .output
-                .store(snap(&self.defs.output, v).to_bits(), Ordering::Relaxed),
-            "link" => self
-                .link
-                .store(snap(&self.defs.link, v).to_bits(), Ordering::Relaxed),
-            "recovery" => self.recovery.store(
-                snap_int(&self.defs.recovery, value.round() as i32),
-                Ordering::Relaxed,
-            ),
-            "tube" => self.tube.store(
-                snap_int(&self.defs.tube, value.round() as i32),
-                Ordering::Relaxed,
-            ),
-            "limit" => self.limit.store(value >= 0.5, Ordering::Relaxed),
-            "schp" => self.sc_hp.store(value >= 0.5, Ordering::Relaxed),
-            "power" => self.power.store(value >= 0.5, Ordering::Relaxed),
-            _ => return false,
-        }
-        true
+        Some(match id {
+            "input" => store_float(&self.input, &self.defs.input, v),
+            "thresh" => store_float(&self.threshold, &self.defs.threshold, v),
+            "attack" => store_float(&self.attack, &self.defs.attack, v),
+            "output" => store_float(&self.output, &self.defs.output, v),
+            "link" => store_float(&self.link, &self.defs.link, v),
+            "valve" => store_float(&self.valve, &self.defs.valve_drive, v),
+            "recovery" => {
+                let i = snap_int(&self.defs.recovery, value.round() as i32);
+                self.recovery.store(i, Ordering::Relaxed);
+                i as f32
+            }
+            "tube" => {
+                let i = snap_int(&self.defs.tube, value.round() as i32);
+                self.tube.store(i, Ordering::Relaxed);
+                i as f32
+            }
+            "limit" => store_flag(&self.limit, value >= 0.5),
+            "schp" => store_flag(&self.sc_hp, value >= 0.5),
+            "power" => store_flag(&self.power, value >= 0.5),
+            _ => return None,
+        })
     }
 }
 
@@ -260,8 +264,21 @@ fn snap_int(param: &IntParam, value: i32) -> i32 {
     param.preview_plain(param.preview_normalized(value))
 }
 
+/// Store a continuous control and report what was kept.
+fn store_float(cell: &AtomicU32, def: &FloatParam, value: f32) -> f32 {
+    let v = snap(def, value);
+    cell.store(v.to_bits(), Ordering::Relaxed);
+    v
+}
+
+/// Store a switch and report it as the panel speaks it (`0.0` / `1.0`).
+fn store_flag(cell: &AtomicBool, on: bool) -> f32 {
+    cell.store(on, Ordering::Relaxed);
+    flag(on)
+}
+
 impl HostSync for Store {
-    fn set(&self, id: &str, value: f64) -> bool {
+    fn set(&self, id: &str, value: f64) -> Option<f32> {
         self.set_value(id, value)
     }
 }
@@ -298,36 +315,50 @@ mod tests {
     #[test]
     fn a_write_is_clamped_like_a_host_would() {
         let s = Store::new();
-        assert!(s.set_value("input", 99.0));
+        assert_eq!(s.set_value("input", 99.0), Some(12.0));
         assert_eq!(s.load().input, 12.0);
-        assert!(s.set_value("input", -99.0));
+        assert_eq!(s.set_value("input", -99.0), Some(-12.0));
         assert_eq!(s.load().input, -12.0);
     }
 
     #[test]
     fn a_write_is_snapped_to_the_step_size() {
         let s = Store::new();
-        assert!(s.set_value("input", 1.234));
+        let kept = s.set_value("input", 1.234).expect("a known id");
+        assert!((kept - 1.2).abs() < 1e-5, "{kept}");
         assert!((s.load().input - 1.2).abs() < 1e-5);
-        assert!(s.set_value("recovery", 1.6));
+        assert_eq!(s.set_value("recovery", 1.6), Some(2.0));
         assert_eq!(s.load().recovery, 2);
+    }
+
+    /// The bridge echoes what a write *reports*, so the report must be the value the
+    /// store holds afterwards, not the number the page happened to send.
+    #[test]
+    fn a_write_reports_the_value_it_kept() {
+        let s = Store::new();
+        let kept = s.set_value("thresh", 42.44).expect("a known id");
+        assert!((kept - 42.4).abs() < 1e-4, "{kept}");
+        assert!((s.load().threshold - kept).abs() < 1e-6);
+        assert_eq!(s.set_value("limit", 1.0), Some(1.0));
+        assert_eq!(s.set_value("limit", 0.0), Some(0.0));
+        assert_eq!(s.set_value("tube", 9.0), Some((TUBES.len() - 1) as f32));
     }
 
     #[test]
     fn an_unknown_id_or_a_nan_is_refused() {
         let s = Store::new();
-        assert!(!s.set_value("bogus", 1.0));
-        assert!(!s.set_value("input", f64::NAN));
-        assert!(!s.set_value("input", f64::INFINITY));
+        assert_eq!(s.set_value("bogus", 1.0), None);
+        assert_eq!(s.set_value("input", f64::NAN), None);
+        assert_eq!(s.set_value("input", f64::INFINITY), None);
         assert_eq!(s.load(), Store::new().load());
     }
 
     #[test]
     fn booleans_round_trip_as_the_panel_speaks_them() {
         let s = Store::new();
-        assert!(s.set_value("limit", 1.0));
+        assert_eq!(s.set_value("limit", 1.0), Some(1.0));
         assert_eq!(PanelState::get_value(&s, "limit"), Some(1.0));
-        assert!(s.set_value("limit", 0.0));
+        assert_eq!(s.set_value("limit", 0.0), Some(0.0));
         assert_eq!(PanelState::get_value(&s, "limit"), Some(0.0));
     }
 

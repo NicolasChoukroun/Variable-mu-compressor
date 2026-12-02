@@ -1,11 +1,12 @@
 {
   "name": "variablemu-ui",
   "private": true,
-  "version": "0.1.8",
+  "version": "0.1.22",
   "type": "module",
   "description": "The Variable MU panel: one TypeScript source, drawn by the plugin editor and by the Tauri app",
   "scripts": {
-    "build": "esbuild src/panel.ts --bundle --format=iife --target=es2020 --minify=false --outfile=dist/panel.js && node ../tools/assemble_ui.mjs",
+    "build": "esbuild src/panel.ts --bundle --format=iife --target=es2020 --minify --legal-comments=none --outfile=dist/panel.js && node ../tools/assemble_ui.mjs",
+    "build:dev": "esbuild src/panel.ts --bundle --format=iife --target=es2020 --minify=false --outfile=dist/panel.js && node ../tools/assemble_ui.mjs",
     "check": "tsc --noEmit",
     "dev": "vite"
   },
