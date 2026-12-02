@@ -107,6 +107,17 @@ pub struct Reply {
     /// The running version, for `Kind::Session`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Which licence action produced this reply — `register`, `unregister`,
+    /// `activate` or `status` — for `Kind::Licence`. The panel shows a result box
+    /// for the first three: an action the customer cannot see the outcome of looks
+    /// like nothing happened at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Why a licence action failed, for `Kind::Licence`. `None` means it worked.
+    /// A refused action is an answer, not a transport error: it must reach the
+    /// panel with its reason rather than vanish into a toast.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl Reply {
@@ -126,6 +137,8 @@ impl Reply {
             flash: None,
             presets: None,
             version: None,
+            action: None,
+            error: None,
         }
     }
 
@@ -163,14 +176,24 @@ impl Reply {
 
     /// The licence state, as the registration box shows it.
     pub fn licence(who: Option<String>) -> Self {
+        Self::licence_action(who, "", None)
+    }
+
+    /// A licence action and how it ended: `action` says which one (`register`,
+    /// `unregister`, `activate`, `status`; empty for a plain state reply), and
+    /// `error` is the reason when it failed.
+    pub fn licence_action(who: Option<String>, action: impl Into<String>, error: Option<String>) -> Self {
         let devices = license::activation().map(|a| {
             serde_json::json!({ "total": a.total, "used": a.used, "left": a.left, "label": a.label })
         });
+        let action = action.into();
         Self {
             kind: Kind::Licence,
             licensed: Some(who.is_some()),
             who,
             devices,
+            action: (!action.is_empty()).then_some(action),
+            error,
             price: Some(license::PRICE_PERSONAL.into()),
             ..Reply::none()
         }
@@ -213,11 +236,13 @@ impl Reply {
                     .unwrap_or_else(|_| "\"\"".into())
             ),
             Kind::Licence => format!(
-                "window.ku && window.ku.licensed({}, {}, {})",
+                "window.ku && window.ku.licensed({}, {}, {}, {}, {})",
                 serde_json::to_string(&self.who).unwrap_or_else(|_| "null".into()),
                 serde_json::to_string(self.price.as_deref().unwrap_or(""))
                     .unwrap_or_else(|_| "\"\"".into()),
-                serde_json::to_string(&self.devices).unwrap_or_else(|_| "null".into())
+                serde_json::to_string(&self.devices).unwrap_or_else(|_| "null".into()),
+                serde_json::to_string(&self.action).unwrap_or_else(|_| "null".into()),
+                serde_json::to_string(&self.error).unwrap_or_else(|_| "null".into())
             ),
             Kind::Flash => format!(
                 "window.ku && window.ku.flash({})",
@@ -315,25 +340,51 @@ pub fn bridge(params: &dyn PanelState, meter: &Meter, host: &dyn HostSync, msg: 
             ..Reply::none()
         },
         // ---- the licence ----------------------------------------------------
+        // **Every one of these answers with `Kind::Licence` and says which action it
+        // was**, work or fail: the panel shows a Success or Failed box, the reason,
+        // and "Nothing was changed." A failure returned as a toast is a failure the
+        // customer never reads.
         "license.register" => match license::register(&msg.name, &msg.email, &msg.key) {
             Ok(lic) => {
                 session::set_licensed(true);
-                Reply::licence(Some(lic.describe()))
+                Reply::licence_action(Some(lic.describe()), "register", None)
             }
-            Err(e) => Reply::flash(e),
+            Err(e) => {
+                let who = license::current().map(|l| l.describe());
+                session::set_licensed(who.is_some());
+                Reply::licence_action(who, "register", Some(e))
+            }
         },
-        "license.unregister" => {
-            if let Err(e) = license::unregister() {
-                return Reply::flash(e);
+        "license.unregister" => match license::unregister() {
+            Ok(()) => {
+                session::set_licensed(false);
+                Reply::licence_action(None, "unregister", None)
             }
-            session::set_licensed(false);
-            Reply::licence(None)
-        }
+            // The licence is still on this computer: say so, with the licence's name.
+            Err(e) => {
+                let who = license::current().map(|l| l.describe());
+                Reply::licence_action(who, "unregister", Some(e))
+            }
+        },
+        // Take the slot for a licence already on disk (an old licence, a company .key).
+        // `licence_action` reads the device numbers back from `license::activation()`,
+        // which `activate_this_machine` has just written.
+        "license.activate" => match license::activate_this_machine() {
+            Ok(_) => {
+                session::set_licensed(true);
+                Reply::licence_action(license::current().map(|l| l.describe()), "activate", None)
+            }
+            Err(e) => Reply::licence_action(
+                license::current().map(|l| l.describe()),
+                "activate",
+                Some(e),
+            ),
+        },
         "license.status" => {
             let who = license::current().map(|l| l.describe());
             // What the registration box shows and what the reminder does are one fact.
             session::set_licensed(who.is_some());
-            Reply::licence(who)
+            Reply::licence_action(who, "status", None)
         }
         "license.buy" => {
             if host.open(license::BUY_URL) {

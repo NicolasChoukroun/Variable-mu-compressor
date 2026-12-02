@@ -161,11 +161,31 @@
         <div class="modal-actions">
           <button class="modal-btn primary" id="reg-submit" type="button">Register</button>
           <button class="modal-btn" id="reg-buy" type="button">Buy a licence</button>
+          <button class="modal-btn" id="reg-activate" type="button" hidden>Activate this computer</button>
+          <button class="modal-btn" id="reg-refresh" type="button" hidden>Refresh devices</button>
           <button class="modal-btn" id="reg-remove" type="button" hidden>Unregister</button>
           <button class="modal-btn" id="reg-close" type="button">Close</button>
         </div>
         <p class="modal-note"><button class="modal-link" id="reg-terms" type="button">Licence terms</button>
         &middot; <button class="modal-link" id="reg-site" type="button">variablemu.nikkoid.com</button></p>
+      </div>
+    </div>
+
+    <!-- ================================================== what a licence did -->
+    <!-- Register, unregister and activate each end here. It stays open until it is
+         read, because a licence action whose outcome is only a line that fades away
+         is indistinguishable from nothing having happened. -->
+    <div class="modal" id="lic-result" role="dialog" aria-modal="true" aria-labelledby="licr-title">
+      <div class="modal-card lic-result-card">
+        <p class="modal-kicker">Licence</p>
+        <p class="licr-mark" id="licr-mark" aria-hidden="true">&#10003;</p>
+        <h2 id="licr-title">Success</h2>
+        <p class="modal-note" id="licr-line1"></p>
+        <p class="modal-note" id="licr-line2" hidden></p>
+        <p class="modal-note" id="licr-line3" hidden></p>
+        <div class="modal-actions">
+          <button class="modal-btn primary" id="licr-ok" type="button">OK</button>
+        </div>
       </div>
     </div>
 

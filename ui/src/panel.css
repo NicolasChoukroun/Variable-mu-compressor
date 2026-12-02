@@ -1536,6 +1536,31 @@ body:not(.powered) .meter {
   color: #a9c48d;
 }
 
+/* What a licence action did: a tick or a cross, then Success or Failed. */
+.lic-result-card {
+  max-width: 390px;
+}
+
+.licr-mark {
+  margin: 2px 0 0;
+  font-size: 30px;
+  line-height: 1.1;
+  color: #a9c48d;
+}
+
+.licr-mark[data-ok='0'] {
+  color: #e0a3a3;
+}
+
+.lic-result-card h2 {
+  margin-top: 2px;
+  color: #e0a3a3;
+}
+
+.lic-result-card h2.ok {
+  color: #a9c48d;
+}
+
 .reg-form label {
   display: block;
   margin: 10px 0 4px;

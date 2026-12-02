@@ -107,7 +107,14 @@ export interface Reply {
   version?: string;
   /** The whole patch list, for `kind: 'presets'`. */
   presets?: Patch[];
+  /** Which licence action answered: `register`, `unregister`, `activate` or `status`. */
+  action?: LicenceAction | null;
+  /** Why a licence action failed. Absent (or null) means it worked. */
+  error?: string | null;
 }
+
+/** The four things the page can ask about the licence. */
+export type LicenceAction = 'register' | 'unregister' | 'activate' | 'status';
 
 /** Apply a structured reply from the app's bridge.
  *
@@ -131,7 +138,13 @@ export function applyReply(reply: Reply | null | undefined): void {
       }
       break;
     case 'licence':
-      window.ku.licensed(reply.who ?? null, reply.price ?? '', reply.devices ?? null);
+      window.ku.licensed(
+        reply.who ?? null,
+        reply.price ?? '',
+        reply.devices ?? null,
+        reply.action ?? null,
+        reply.error ?? null,
+      );
       break;
     case 'flash':
       window.ku.flash(reply.flash ?? '');
@@ -178,6 +191,11 @@ export function registerLicense(name: string, email: string, key: string): void 
 
 export function unregisterLicense(): void {
   send({ cmd: 'license.unregister' });
+}
+
+/** Take this computer's device slot for a licence already on disk. */
+export function activateLicense(): void {
+  send({ cmd: 'license.activate' });
 }
 
 export function askLicense(): void {

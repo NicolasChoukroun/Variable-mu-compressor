@@ -327,6 +327,17 @@ fn source() -> Option<(PathBuf, String, String, String)> {
 /// step that needs the internet; using the product afterwards does not.
 pub fn register(name: &str, email: &str, key: &str) -> Result<License, String> {
     let lic = verify(name, email, key).map_err(|e| e.to_string())?;
+    // A company file next to the program wins over the per-user file in `current()`;
+    // storing a second licence underneath it would be invisible, so say so instead.
+    if let Some(p) = exe_key_path() {
+        if read_file(&p).is_some() {
+            return Err(format!(
+                "This copy is licensed by the file\n{}\nnext to the program, which takes precedence over a key entered here. \
+                 Ask your administrator to remove that file if you want to use your own licence.",
+                p.display()
+            ));
+        }
+    }
     let path = user_license_path().ok_or("Cannot find a folder to store the licence.")?;
     let dir = path.parent().ok_or("Cannot find a folder to store the licence.")?;
     crate::activation::activate(dir, APP, name, email, key)?;
@@ -342,18 +353,30 @@ pub fn register(name: &str, email: &str, key: &str) -> Result<License, String> {
 /// be reached — the customer is told to try again when connected.
 pub fn unregister() -> Result<(), String> {
     let dir = licence_dir();
-    if let Some((_, name, email, key)) = source() {
-        // the activation always lives beside the licence file in the config folder,
-        // even when the licence itself came from a company file next to the program
+    let Some((path, name, email, key)) = source() else {
         if let Some(d) = &dir {
-            crate::activation::release(d, APP, &name, &email, &key)?;
+            crate::activation::remove(d);
         }
-    } else if let Some(d) = &dir {
-        crate::activation::remove(d);
+        return Err(
+            "There is no licence on this computer to unregister: it is already the evaluation copy."
+                .to_string(),
+        );
+    };
+    let user = user_license_path();
+    if user.as_deref() != Some(path.as_path()) {
+        return Err(format!(
+            "The licence in force is the file\n{}\nnext to the program, not one stored by the app. \
+             It cannot be removed from inside the program: delete that file to go back to the evaluation copy.",
+            path.display()
+        ));
     }
-    // the company file next to the program is not ours to delete
-    if let Some(p) = user_license_path() {
-        let _ = std::fs::remove_file(p);
+    // the activation always lives beside the licence file in the config folder
+    if let Some(d) = &dir {
+        crate::activation::release(d, APP, &name, &email, &key)?;
+    }
+    if let Some(p) = &user {
+        std::fs::remove_file(p)
+            .map_err(|e| format!("The device slot is free, but the licence file could not be deleted: {e}"))?;
     }
     Ok(())
 }

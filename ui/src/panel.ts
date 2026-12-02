@@ -7,6 +7,7 @@
 import { CONTROLS, GRID, TOGGLES, clampTo, format, valueOf } from './controls';
 import type { ControlSpec, ToggleSpec } from './controls';
 import {
+  activateLicense,
   askLicense,
   askSession,
   buyLicense,
@@ -23,6 +24,7 @@ import {
   savePreset,
   setParam,
   unregisterLicense,
+  type LicenceAction,
   type MeterState,
   type ParamId,
   type Devices,
@@ -1059,6 +1061,9 @@ let nagTimer = 0;
 /** The update notice must not be asked for twice in one page. */
 let updateAsked = false;
 
+/** Set by the Refresh button, so the `status` reply knows to show its result box. */
+let refreshWanted = false;
+
 function el<T extends HTMLElement>(id: string): T | null {
   return document.getElementById(id) as T | null;
 }
@@ -1148,9 +1153,16 @@ function hideNag(): void {
   scheduleNag(nagEvery);
 }
 
+/** The device numbers last reported, so a `session` reply does not blank them. */
+let currentDevices: Devices | null = null;
+
 /** Paint the registration mark and the registration box from one fact. */
 function renderLicence(who: string | null, devices: Devices | null = null): void {
   licensed = !!who;
+  // Only a licence reply carries the numbers; the launch `session` does not, and
+  // wiping them there would offer "Activate" to a computer that already has a slot.
+  if (devices) currentDevices = devices;
+  else if (!licensed) currentDevices = null;
   const chip = el('lic-chip');
   if (chip) {
     chip.textContent = who ? 'Registered' : 'Unregistered';
@@ -1167,13 +1179,19 @@ function renderLicence(who: string | null, devices: Devices | null = null): void
     // Registered copies also say how many of the licence's computers are in use
     // (three per seat). The numbers are the ones the server gave at registration,
     // so they are shown offline too.
-    const devices_line = devices ? ` ${devices.used} of ${devices.total} computers used, ${devices.left} left.` : '';
+    const devices_line = licensed && currentDevices ? ` ${deviceLine(currentDevices)}` : '';
     note.textContent = who
       ? `This copy is registered.${devices_line} The form below registers a different key on this machine.`
       : 'The licence key is the one e-mailed after the purchase. Name and e-mail must be typed exactly as they were given at the order.';
   }
   const remove = el<HTMLButtonElement>('reg-remove');
   if (remove) remove.hidden = !licensed;
+  // A licence from before device counting (or a company .key) holds no slot yet:
+  // offer to take one. Once it has, the button becomes Refresh.
+  const activate = el<HTMLButtonElement>('reg-activate');
+  if (activate) activate.hidden = !licensed || !!currentDevices;
+  const refresh = el<HTMLButtonElement>('reg-refresh');
+  if (refresh) refresh.hidden = !licensed || !currentDevices;
   if (licensed) {
     // No reminder, and nothing to mute.
     window.clearTimeout(nagTimer);
@@ -1185,6 +1203,42 @@ function renderLicence(who: string | null, devices: Devices | null = null): void
 function showRegister(): void {
   el('register')?.classList.add('open');
   el<HTMLInputElement>('reg-name')?.focus();
+}
+
+/**
+ * **What a licence action did.** Register, unregister and activate each end here:
+ * a box that says Success or Failed, with the reason when it failed and the device
+ * count when it worked. It stays until it is read — a licence action the customer
+ * cannot see the outcome of is indistinguishable from nothing happening, which is
+ * exactly the complaint this answers.
+ */
+function showLicenceResult(ok: boolean, title: string, lines: string[]): void {
+  const box = el('lic-result');
+  if (!box) return;
+  const mark = el('licr-mark');
+  if (mark) {
+    mark.textContent = ok ? '✓' : '✗';
+    mark.dataset.ok = ok ? '1' : '0';
+  }
+  const head = el('licr-title');
+  if (head) {
+    head.textContent = title;
+    head.classList.toggle('ok', ok);
+  }
+  for (let i = 0; i < 3; i++) {
+    const p = el('licr-line' + (i + 1));
+    if (!p) continue;
+    p.textContent = lines[i] ?? '';
+    p.hidden = !lines[i];
+  }
+  box.classList.add('open');
+  el<HTMLButtonElement>('licr-ok')?.focus();
+}
+
+/** The line every licence report carries when the host gave the numbers. */
+function deviceLine(devices: Devices | null): string {
+  if (!devices) return '';
+  return `${devices.used} of ${devices.total} computers used, ${devices.left} left.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1509,12 +1563,12 @@ function submitRegistration(): void {
   const email = el<HTMLInputElement>('reg-email')?.value.trim() ?? '';
   const key = el<HTMLTextAreaElement>('reg-key')?.value.trim() ?? '';
   if (!name || !email) {
-    flash('Please enter the name and the e-mail address of the order.');
+    showLicenceResult(false, 'Failed', ['Please enter the name and the e-mail address of the order.', 'Nothing was changed.']);
     (name ? el('reg-email') : el('reg-name'))?.focus();
     return;
   }
   if (!key) {
-    flash('Paste the licence key from the order e-mail.');
+    showLicenceResult(false, 'Failed', ['Paste the licence key from the order e-mail.', 'Nothing was changed.']);
     el('reg-key')?.focus();
     return;
   }
@@ -1550,6 +1604,12 @@ function bindSessionUi(): void {
   el('reg-submit')?.addEventListener('click', submitRegistration);
   el('reg-buy')?.addEventListener('click', () => buyLicense());
   el('reg-remove')?.addEventListener('click', () => unregisterLicense());
+  el('reg-activate')?.addEventListener('click', () => activateLicense());
+  el('reg-refresh')?.addEventListener('click', () => {
+    refreshWanted = true;
+    askLicense();
+  });
+  el('licr-ok')?.addEventListener('click', () => closeModal(el('lic-result')));
   el('reg-close')?.addEventListener('click', () => closeModal(el('register')));
   el('reg-x')?.addEventListener('click', () => closeModal(el('register')));
   el('reg-terms')?.addEventListener('click', () => openPage(TERMS_URL));
@@ -1750,7 +1810,13 @@ declare global {
       meter: (m: unknown) => void;
       zoom: (f: number) => void;
       session: (info: SessionInfo, licensed: boolean, who: string | null, price: string, version: string) => void;
-      licensed: (who: string | null, price: string, devices: Devices | null) => void;
+      licensed: (
+        who: string | null,
+        price: string,
+        devices: Devices | null,
+        action?: LicenceAction | null,
+        error?: string | null,
+      ) => void;
       presets: (list: Patch[], note: string | null) => void;
       flash: (text: string) => void;
     };
@@ -1802,12 +1868,49 @@ window.ku = {
     scheduleNag(nagEvery - (info.nagElapsedMs || 0));
   },
   /** A licence reply: registered to `who`, or unregistered when it is null. */
-  licensed(who: string | null, price: string, devices: Devices | null) {
+  licensed(
+    who: string | null,
+    price: string,
+    devices: Devices | null,
+    action?: LicenceAction | null,
+    error?: string | null,
+  ) {
     if (price) priceText = price;
     renderLicence(who, devices);
     if (who) {
       const note = el('reg-note');
       if (note) note.textContent = `Registered to ${who}.`;
+    }
+    // Every action the customer asked for ends in a box. `status` is the passive
+    // read when the registration box opens, so it only reports when the customer
+    // pressed Refresh.
+    const asked = action === 'status' ? refreshWanted : true;
+    if (action === 'status') refreshWanted = false;
+    if (!asked || !action) return;
+    if (error) {
+      showLicenceResult(false, 'Failed', [error, 'Nothing was changed.']);
+      return;
+    }
+    if (action === 'register') {
+      showLicenceResult(true, 'Success', [
+        who ? `This copy is registered to ${who}.` : 'This copy is registered.',
+        deviceLine(devices),
+      ]);
+    } else if (action === 'unregister') {
+      showLicenceResult(true, 'Success', [
+        'The licence was removed from this computer.',
+        'This computer is the evaluation copy again, and the slot it used is free for another machine.',
+      ]);
+    } else if (action === 'activate') {
+      showLicenceResult(true, 'Success', [
+        'This computer is now registered with the licence server.',
+        deviceLine(devices),
+      ]);
+    } else if (action === 'status') {
+      showLicenceResult(true, 'Success', [
+        'The device numbers were read from the licence server.',
+        deviceLine(devices) || 'This computer is not registered with the licence server yet.',
+      ]);
     }
   },
   /** The host's answer to `preset.list`, `preset.save` or `preset.delete`. */
